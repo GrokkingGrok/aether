@@ -51,7 +51,7 @@ export default class AetherPreferences extends ExtensionPreferences {
         const look = new Adw.PreferencesGroup({
             title: _('Look'),
             description: _(
-                'Glow is shared. Particles: amount, ceiling, fluid, or limbs. '
+                'Glow is shared. Particles: amount, ceiling, fluid, or limit. '
                 + 'Color: hue, speed, palette, or drift.',
             ),
         });

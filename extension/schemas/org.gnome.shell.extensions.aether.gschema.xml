@@ -31,7 +31,7 @@
       </choices>
       <default>'string'</default>
       <summary>Effect</summary>
-      <description>Picture to draw. string is the quantum string. nebula is the gas. ferro is ferrofluid on the screen edges, pulled by a hidden center. accrete is a body that grows and resorbs limbs.</description>
+      <description>Picture to draw. string is the quantum string. nebula is the gas. ferro is ferrofluid on the screen edges, pulled by a hidden center. accrete is a colony of bodies. Bass and sub bud globs. Mids turn them. Highs set their reach.</description>
     </key>
     <key name="sensitivity" type="d">
       <range min="0.25" max="4"/>
@@ -73,7 +73,7 @@
       <range min="0" max="2"/>
       <default>1</default>
       <summary>Particles</summary>
-      <description>String: multiplier on sparks and embers. Nebula: maximum birth rate. The music sets the nebula's rate and speed. Ferrofluid: how much fluid. Accrete: how many limbs. 0 emits nothing.</description>
+      <description>String: multiplier on sparks and embers. Nebula: maximum birth rate. The music sets the nebula's rate and speed. Ferrofluid: how much fluid. Accrete: the limit bass and sub can fill. 0 emits nothing.</description>
     </key>
     <key name="color" type="d">
       <range min="0" max="1"/>

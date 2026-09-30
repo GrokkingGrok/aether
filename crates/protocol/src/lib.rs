@@ -141,7 +141,7 @@ pub struct Settings {
     /// On the string, a multiplier on sparks, embers, and their speed.
     /// On the nebula, the maximum birth rate. The music sets the nebula's rate
     /// and speed. On the ferrofluid, how much fluid there is.
-    /// On accrete, how many limbs the body may have.
+    /// On accrete, the limit on how many globs bass and sub can raise.
     /// `0` emits nothing. `1` is nominal.
     #[serde(default = "default_amount")]
     pub particles: f32,

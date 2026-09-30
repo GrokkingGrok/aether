@@ -212,7 +212,7 @@ fn balance_rows(ui: &mut egui::Ui, settings: &mut Settings) {
 fn look_rows(ui: &mut egui::Ui, settings: &mut Settings) {
     slider(ui, &mut settings.glow, 0.0..=2.0, "Glow");
     slider(ui, &mut settings.particles, 0.0..=2.0, "Particles");
-    ui.label("String: amount. Nebula: ceiling. Ferrofluid: fluid. Accrete: limbs.");
+    ui.label("String: amount. Nebula: ceiling. Ferrofluid: fluid. Accrete: limit.");
     slider(ui, &mut settings.color, 0.0..=1.0, "Color");
     ui.label("String: hue. Nebula: speed. Ferrofluid: palette. Accrete: drift.");
     slider(ui, &mut settings.motion, 0.0..=2.0, "Motion");

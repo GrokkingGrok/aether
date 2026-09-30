@@ -92,6 +92,7 @@ fn apply_accent(ctx: &egui::Context, effect: EffectId) {
     let accent = match effect {
         EffectId::String => egui::Color32::from_rgb(140, 96, 242),
         EffectId::Nebula => egui::Color32::from_rgb(64, 180, 176),
+        EffectId::Ferro => egui::Color32::from_rgb(120, 168, 190),
     };
     ctx.style_mut(|style| {
         style.visuals.selection.bg_fill = accent;
@@ -146,10 +147,12 @@ fn effect_row(ui: &mut egui::Ui, settings: &mut Settings) {
     let label = match settings.effect {
         EffectId::String => "Quantum string",
         EffectId::Nebula => "Nebula",
+        EffectId::Ferro => "Ferrofluid",
     };
     egui::ComboBox::from_id_salt("effect").selected_text(label).show_ui(ui, |ui| {
         ui.selectable_value(&mut settings.effect, EffectId::String, "Quantum string");
         ui.selectable_value(&mut settings.effect, EffectId::Nebula, "Nebula");
+        ui.selectable_value(&mut settings.effect, EffectId::Ferro, "Ferrofluid");
     });
 }
 
@@ -206,9 +209,9 @@ fn balance_rows(ui: &mut egui::Ui, settings: &mut Settings) {
 fn look_rows(ui: &mut egui::Ui, settings: &mut Settings) {
     slider(ui, &mut settings.glow, 0.0..=2.0, "Glow");
     slider(ui, &mut settings.particles, 0.0..=2.0, "Particles");
-    ui.label("Nebula: max rate. Music sets the rate. String: amount.");
+    ui.label("Nebula: max rate. Music sets it. String: amount. Ferrofluid: fluid.");
     slider(ui, &mut settings.color, 0.0..=1.0, "Color");
-    ui.label("Nebula: color speed. String: hue.");
+    ui.label("Nebula: color speed. String: hue. Ferrofluid: highlight.");
     slider(ui, &mut settings.motion, 0.0..=2.0, "Motion");
     ui.checkbox(&mut settings.symmetry, "Mirror");
     seed_row(ui, settings);

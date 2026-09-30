@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 use aether_analysis::{AnalysisParams, Analyzer, Emphasis as PictureEmphasis, FeatureFrame};
+use aether_ferro::{FerroSim, Look as FerroLook};
 use aether_nebula::{Look as NebulaLook, NebulaSim};
 use aether_protocol::{
     DisplayInfo, EffectId, HostMessage, RendererMessage, Settings, ToolkitMonitor,
@@ -21,6 +22,8 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::ferro_mesh;
+use crate::ferro_pass;
 use crate::gpu::{Gpu, Picture};
 use crate::mesh::{self, Scene};
 use crate::nebula_mesh;
@@ -54,6 +57,9 @@ struct App {
     latest: FeatureFrame,
     string: StringSim,
     nebula: NebulaSim,
+    ferro: FerroSim,
+    aspect: f32,
+    shown: EffectId,
     stepped: Instant,
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
@@ -70,6 +76,7 @@ impl App {
         samples: Receiver<Vec<f32>>,
     ) -> Self {
         let settings = settings.sanitized();
+        let shown = settings.effect;
         let analyzer = Analyzer::new(48_000, analysis_params(&settings));
         Self {
             settings,
@@ -80,6 +87,9 @@ impl App {
             latest: FeatureFrame::default(),
             string: StringSim::new(),
             nebula: NebulaSim::new(),
+            ferro: FerroSim::new(),
+            aspect: 16.0 / 9.0,
+            shown,
             stepped: Instant::now(),
             window: None,
             gpu: None,
@@ -180,10 +190,19 @@ impl App {
             return;
         }
         self.settle_display(event_loop, window);
+        self.note_frame(window);
         self.step_sims();
         let paint = self.paint(window);
         self.present(&paint);
         window.request_redraw();
+    }
+
+    fn note_frame(&mut self, window: &Window) {
+        let size = window.inner_size();
+        if size.height == 0 {
+            return;
+        }
+        self.aspect = frame_aspect(size.width, size.height);
     }
 
     fn step_sims(&mut self) {
@@ -191,9 +210,14 @@ impl App {
         let dt = now.saturating_duration_since(self.stepped).as_secs_f32().min(0.05);
         self.stepped = now;
         let frame = picture_emphasis(self.settings.emphasis).apply(self.latest);
-        let (string_look, nebula_look) = picture_look(&self.settings);
+        let (string_look, nebula_look, ferro_look) = picture_look(&self.settings);
+        if self.settings.effect == EffectId::Ferro && self.shown != EffectId::Ferro {
+            self.ferro.restart(self.aspect);
+        }
+        self.shown = self.settings.effect;
         self.string.step(&frame, string_look, dt);
         self.nebula.step(&frame, nebula_look, dt);
+        self.ferro.step(&frame, ferro_look, dt, self.aspect);
     }
 
     fn present(&mut self, paint: &Paint) {
@@ -220,11 +244,22 @@ impl App {
                 let picture = Picture::Nebula(&draw);
                 device.draw(&picture, &paint.jobs, &paint.textures, paint.pixels_per_point);
             }
+            EffectId::Ferro => {
+                let snapshot = self.ferro.snapshot();
+                let mesh = ferro_mesh::build(&snapshot);
+                let draw = ferro_pass::Draw {
+                    mesh: &mesh,
+                    highlight: snapshot.highlight,
+                    glow: self.settings.glow,
+                };
+                let picture = Picture::Ferro(&draw);
+                device.draw(&picture, &paint.jobs, &paint.textures, paint.pixels_per_point);
+            }
         }
     }
 }
 
-fn picture_look(settings: &Settings) -> (StringLook, NebulaLook) {
+fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook) {
     let string = StringLook {
         particles: settings.particles,
         color: settings.color,
@@ -237,7 +272,19 @@ fn picture_look(settings: &Settings) -> (StringLook, NebulaLook) {
         symmetry: settings.symmetry,
         seed: nebula_seed(settings.nebula_seed),
     };
-    (string, nebula)
+    let ferro =
+        FerroLook { particles: settings.particles, color: settings.color, motion: settings.motion };
+    (string, nebula, ferro)
+}
+
+/// Width over height for the ferrofluid's screen rectangle.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+const fn frame_aspect(width: u32, height: u32) -> f32 {
+    let tall = height as f32;
+    if tall < 1.0 {
+        return 16.0 / 9.0;
+    }
+    ((width as f32) / tall).clamp(0.25, 8.0)
 }
 
 fn nebula_seed(seed: i32) -> u32 {

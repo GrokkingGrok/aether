@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 aether-analysis = { path = "../analysis" }
 aether-audio = { path = "../audio" }
+aether-ferro = { path = "../ferro" }
 aether-nebula = { path = "../nebula" }
 aether-protocol = { path = "../protocol" }
 aether-string = { path = "../string" }

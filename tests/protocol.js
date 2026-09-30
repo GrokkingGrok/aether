@@ -141,4 +141,7 @@ applySettings(target, {nebula_seed: Number.NaN});
 assertEqual(written['nebula-seed'], 1, 'seed fallback');
 assertEqual(written.symmetry, false, 'symmetry off');
 
+applySettings(target, {effect: 'ferro'});
+assertEqual(written.effect, 'ferro', 'ferro kept');
+
 print('protocol ok');

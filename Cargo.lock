@@ -24,6 +24,7 @@ version = "0.1.0"
 dependencies = [
  "aether-analysis",
  "aether-audio",
+ "aether-ferro",
  "aether-nebula",
  "aether-protocol",
  "aether-string",
@@ -49,6 +50,13 @@ name = "aether-audio"
 version = "0.1.0"
 dependencies = [
  "nix",
+]
+
+[[package]]
+name = "aether-ferro"
+version = "0.1.0"
+dependencies = [
+ "aether-analysis",
 ]
 
 [[package]]

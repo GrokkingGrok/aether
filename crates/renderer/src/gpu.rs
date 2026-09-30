@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! A Vulkan surface that draws the string or the nebula, then the egui panel.
+//! A Vulkan surface that draws the string, the nebula, or the ferrofluid, then the egui panel.
 
 use std::sync::Arc;
 
 use winit::window::Window;
 
+use crate::ferro_pass::{Draw as FerroDraw, FerroPass};
 use crate::mesh::Scene;
 use crate::nebula_pass::{Draw, NebulaPass};
 use crate::string_pass::StringPass;
@@ -16,6 +17,8 @@ pub(crate) enum Picture<'a> {
     String(&'a Scene<'a>),
     /// The nebulous fractal.
     Nebula(&'a Draw<'a>),
+    /// Ferrofluid on the screen edges and a hidden center magnet.
+    Ferro(&'a FerroDraw<'a>),
 }
 
 /// A failed device or surface step.
@@ -49,6 +52,7 @@ pub(crate) struct Gpu {
     egui: egui_wgpu::Renderer,
     string: StringPass,
     nebula: NebulaPass,
+    ferro: FerroPass,
 }
 
 impl Gpu {
@@ -96,7 +100,9 @@ impl Gpu {
             config.format,
             string.has_bloom(),
         );
-        Ok(Self { surface, device, queue, config, egui, string, nebula })
+        let ferro =
+            FerroPass::new(&device, config.width, config.height, config.format, string.has_bloom());
+        Ok(Self { surface, device, queue, config, egui, string, nebula, ferro })
     }
 
     /// Updates the swapchain after a resize. Zero-sized frames are ignored.
@@ -109,6 +115,7 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
         self.string.resize(&self.device, width, height);
         self.nebula.resize(&self.device, width, height);
+        self.ferro.resize(&self.device, width, height);
     }
 
     /// Draws `picture`, then paints `jobs` on top.
@@ -185,6 +192,13 @@ impl Gpu {
             Picture::Nebula(draw) => {
                 let hdr = self.string.hdr_view();
                 self.nebula.encode(encoder, &self.queue, view, hdr.as_ref(), draw);
+                if hdr.is_some() {
+                    self.string.encode_bloom(encoder, &self.queue, view, draw.glow);
+                }
+            }
+            Picture::Ferro(draw) => {
+                let hdr = self.string.hdr_view();
+                self.ferro.encode(encoder, &self.queue, view, hdr.as_ref(), draw);
                 if hdr.is_some() {
                     self.string.encode_bloom(encoder, &self.queue, view, draw.glow);
                 }

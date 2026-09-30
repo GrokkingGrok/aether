@@ -5,7 +5,8 @@
 //! The scene is drawn into an HDR target. A half-resolution blur is added
 //! back and tonemapped onto the swapchain. When the device cannot filter
 //! `Rgba16Float`, the same scene is drawn straight to the swapchain.
-//! The nebula draws into that same HDR target and then calls [`StringPass::encode_bloom`].
+//! The nebula and the ferrofluid draw into that same HDR target, then the caller
+//! runs [`StringPass::encode_bloom`].
 
 use aether_string::Vec3;
 
@@ -104,7 +105,8 @@ impl StringPass {
 
     /// The HDR scene target, when bloom is available.
     ///
-    /// The nebula draws into this view, then the caller runs [`Self::encode_bloom`].
+    /// The nebula and the ferrofluid draw into this view, then the caller runs
+    /// [`Self::encode_bloom`].
     pub(crate) fn hdr_view(&self) -> Option<wgpu::TextureView> {
         self.post.as_ref().map(|post| post.targets.hdr.clone())
     }

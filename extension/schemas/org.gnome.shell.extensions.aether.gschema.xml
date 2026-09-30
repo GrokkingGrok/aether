@@ -26,10 +26,11 @@
       <choices>
         <choice value="string"/>
         <choice value="nebula"/>
+        <choice value="ferro"/>
       </choices>
       <default>'string'</default>
       <summary>Effect</summary>
-      <description>Picture to draw. string is the quantum string. nebula is the volumetric body.</description>
+      <description>Picture to draw. string is the quantum string. nebula is the gas. ferro is ferrofluid on the screen edges, pulled by a hidden center.</description>
     </key>
     <key name="sensitivity" type="d">
       <range min="0.25" max="4"/>
@@ -71,30 +72,30 @@
       <range min="0" max="2"/>
       <default>1</default>
       <summary>Particles</summary>
-      <description>String: multiplier on sparks and embers. Nebula: maximum birth rate. The music sets the nebula's rate and speed. 0 emits nothing.</description>
+      <description>String: multiplier on sparks and embers. Nebula: maximum birth rate. The music sets the nebula's rate and speed. Ferrofluid: how much fluid. 0 emits nothing.</description>
     </key>
     <key name="color" type="d">
       <range min="0" max="1"/>
       <default>0</default>
       <summary>Color</summary>
-      <description>On the string, a hue offset in turns. On the nebula, how fast color drifts with the music. 0 holds the sound's own color.</description>
+      <description>On the string, a hue offset in turns. On the nebula, how fast color drifts with the music. On the ferrofluid, the highlight hue. 0 is silver there, and holds the sound's own color on the other two.</description>
     </key>
     <key name="motion" type="d">
       <range min="0" max="2"/>
       <default>1</default>
       <summary>Motion</summary>
-      <description>Scales idle drift and the camera. 0 holds the picture still.</description>
+      <description>Scales idle drift, the camera, and the ferrofluid pull. 0 holds the picture still.</description>
     </key>
     <key name="symmetry" type="b">
       <default>false</default>
       <summary>Mirror</summary>
-      <description>Folds the nebula across its middle so it is symmetric. The string ignores this.</description>
+      <description>Folds the nebula across its middle so it is symmetric. The string and the ferrofluid ignore this.</description>
     </key>
     <key name="nebula-seed" type="i">
       <range min="0" max="9999"/>
       <default>1</default>
       <summary>Seed</summary>
-      <description>Starting seed for the nebula's drift, warp, and color kicks. The string ignores this.</description>
+      <description>Starting seed for the nebula's drift, warp, and color kicks. The string and the ferrofluid ignore this.</description>
     </key>
     <key name="panel-open" type="b">
       <default>true</default>

@@ -79,7 +79,7 @@ export function settingsMessage(settings) {
     };
 }
 
-const EFFECTS = new Set(['string', 'nebula']);
+const EFFECTS = new Set(['string', 'nebula', 'ferro']);
 const MODES = new Set(['single', 'mirror', 'span']);
 
 /**

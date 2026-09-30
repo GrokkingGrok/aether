@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Half-resolution march of one body. The body is a smooth union of kernels.
+// A miss stays the idle field, so the creature keeps empty space around it.
+// The idle field is (0.015, 0.016, 0.02).
+
+struct Uniforms {
+    inv_view_proj: mat4x4<f32>,
+    eye_time: vec4<f32>,
+    // merge, mirror (1 folds x), tonemap, kernel count
+    shape: vec4<f32>,
+    light_dir: vec4<f32>,
+    // pairs of (xyz, radius) and (rgb, unused), 48 kernels
+    kernels: array<vec4<f32>, 96>,
+}
+
+@group(0) @binding(0)
+var<uniform> u: Uniforms;
+
+struct VertOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+const FIELD: vec3<f32> = vec3<f32>(0.015, 0.016, 0.02);
+const MAX_KERNELS: i32 = 48;
+
+@vertex
+fn vs(@builtin(vertex_index) vertex_index: u32) -> VertOut {
+    let id = i32(vertex_index);
+    let x = f32(id & 1) * 4.0 - 1.0;
+    let y = f32((id & 2) >> 1) * 4.0 - 1.0;
+    var output: VertOut;
+    output.clip = vec4<f32>(x, y, 0.0, 1.0);
+    output.uv = vec2<f32>(x * 0.5 + 0.5, 1.0 - (y * 0.5 + 0.5));
+    return output;
+}
+
+fn unproject(ndc: vec3<f32>) -> vec3<f32> {
+    let world = u.inv_view_proj * vec4<f32>(ndc, 1.0);
+    return world.xyz / max(world.w, 1e-6);
+}
+
+fn kernel_count() -> i32 {
+    return clamp(i32(u.shape.w + 0.5), 0, MAX_KERNELS);
+}
+
+fn folded(p: vec3<f32>) -> vec3<f32> {
+    if (u.shape.y > 0.5) {
+        return vec3<f32>(abs(p.x), p.y, p.z);
+    }
+    return p;
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+fn field(p: vec3<f32>) -> f32 {
+    let q = folded(p);
+    let k = max(u.shape.x, 0.08);
+    let count = kernel_count();
+    var dist = 8.0;
+    for (var i = 0; i < MAX_KERNELS; i = i + 1) {
+        if (i >= count) {
+            break;
+        }
+        let packed = u.kernels[i * 2];
+        let here = length(q - packed.xyz) - max(packed.w, 0.0);
+        dist = smin(dist, here, k);
+    }
+    return dist;
+}
+
+fn surface_color(p: vec3<f32>) -> vec3<f32> {
+    let q = folded(p);
+    let count = kernel_count();
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < MAX_KERNELS; i = i + 1) {
+        if (i >= count) {
+            break;
+        }
+        let packed = u.kernels[i * 2];
+        let tint = u.kernels[i * 2 + 1].rgb;
+        let influence = packed.w / (length(q - packed.xyz) + 0.04);
+        sum = sum + tint * influence;
+        weight = weight + influence;
+    }
+    return sum / max(weight, 1e-3);
+}
+
+fn normal_at(p: vec3<f32>) -> vec3<f32> {
+    let e = 0.012;
+    let dx = field(p + vec3<f32>(e, 0.0, 0.0)) - field(p - vec3<f32>(e, 0.0, 0.0));
+    let dy = field(p + vec3<f32>(0.0, e, 0.0)) - field(p - vec3<f32>(0.0, e, 0.0));
+    let dz = field(p + vec3<f32>(0.0, 0.0, e)) - field(p - vec3<f32>(0.0, 0.0, e));
+    return normalize(vec3<f32>(dx, dy, dz));
+}
+
+fn shade(p: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let n = normal_at(p);
+    let view = normalize(-dir);
+    let light = normalize(u.light_dir.xyz);
+    let wrap = clamp((dot(n, light) + 0.55) / 1.55, 0.0, 1.0);
+    let fres = pow(clamp(1.0 - dot(n, view), 0.0, 1.0), 3.0);
+    let halfway = normalize(light + view);
+    let spec = pow(clamp(dot(n, halfway), 0.0, 1.0), 56.0);
+    let albedo = surface_color(p);
+    let cavity = clamp(field(p + n * 0.09) / 0.09, 0.0, 1.0);
+    let thick = clamp(-field(p - n * 0.14) / 0.14, 0.0, 1.0);
+    let deep = albedo * vec3<f32>(0.35, 0.55, 0.7);
+    var body = albedo * (0.07 + wrap * 0.9) * (0.45 + 0.55 * cavity);
+    body = body + deep * thick * 0.4;
+    let reflected = reflect(-view, n);
+    let sky = mix(vec3<f32>(0.02, 0.03, 0.05), vec3<f32>(0.45, 0.55, 0.62), clamp(reflected.y * 0.5 + 0.5, 0.0, 1.0));
+    let rim = albedo * fres * 0.4 + sky * fres * 0.45;
+    let shine = vec3<f32>(spec) * 0.55 + albedo * spec * 0.25;
+    return body + rim + shine;
+}
+
+fn tonemap(color: vec3<f32>) -> vec3<f32> {
+    if (u.shape.z > 0.5) {
+        return color / (vec3<f32>(1.0) + color);
+    }
+    return color;
+}
+
+@fragment
+fn fs(input: VertOut) -> @location(0) vec4<f32> {
+    let count = kernel_count();
+    if (count < 1) {
+        return vec4<f32>(tonemap(FIELD), 1.0);
+    }
+    let ndc_xy = vec2<f32>(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0);
+    let near = unproject(vec3<f32>(ndc_xy, 0.0));
+    let far = unproject(vec3<f32>(ndc_xy, 1.0));
+    let dir = normalize(far - near);
+    let eye = u.eye_time.xyz;
+    let radius = 1.25;
+    let toward = dot(eye, dir);
+    let disc = toward * toward - (dot(eye, eye) - radius * radius);
+    if (disc < 0.0) {
+        return vec4<f32>(tonemap(FIELD), 1.0);
+    }
+    let root = sqrt(disc);
+    let enter = max(-toward - root, 0.02);
+    let leave = -toward + root;
+    var t = enter;
+    for (var step = 0; step < 64; step = step + 1) {
+        if (t > leave) {
+            break;
+        }
+        let p = eye + dir * t;
+        let dist = field(p);
+        if (dist < 0.006) {
+            return vec4<f32>(tonemap(shade(p, dir)), 1.0);
+        }
+        t = t + max(dist * 0.75, 0.008);
+    }
+    return vec4<f32>(tonemap(FIELD), 1.0);
+}

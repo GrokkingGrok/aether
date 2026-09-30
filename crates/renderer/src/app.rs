@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
+use aether_accrete::{AccreteSim, Look as AccreteLook};
 use aether_analysis::{AnalysisParams, Analyzer, Emphasis as PictureEmphasis, FeatureFrame};
 use aether_ferro::{FerroSim, Look as FerroLook};
 use aether_nebula::{Look as NebulaLook, NebulaSim};
@@ -22,6 +23,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::accrete_pass;
 use crate::ferro_mesh;
 use crate::ferro_pass;
 use crate::gpu::{Gpu, Picture};
@@ -58,6 +60,7 @@ struct App {
     string: StringSim,
     nebula: NebulaSim,
     ferro: FerroSim,
+    accrete: AccreteSim,
     aspect: f32,
     shown: EffectId,
     stepped: Instant,
@@ -88,6 +91,7 @@ impl App {
             string: StringSim::new(),
             nebula: NebulaSim::new(),
             ferro: FerroSim::new(),
+            accrete: AccreteSim::new(),
             aspect: 16.0 / 9.0,
             shown,
             stepped: Instant::now(),
@@ -210,7 +214,7 @@ impl App {
         let dt = now.saturating_duration_since(self.stepped).as_secs_f32().min(0.05);
         self.stepped = now;
         let frame = picture_emphasis(self.settings.emphasis).apply(self.latest);
-        let (string_look, nebula_look, ferro_look) = picture_look(&self.settings);
+        let (string_look, nebula_look, ferro_look, accrete_look) = picture_look(&self.settings);
         if self.settings.effect == EffectId::Ferro && self.shown != EffectId::Ferro {
             self.ferro.restart(self.aspect);
         }
@@ -218,6 +222,7 @@ impl App {
         self.string.step(&frame, string_look, dt);
         self.nebula.step(&frame, nebula_look, dt);
         self.ferro.step(&frame, ferro_look, dt, self.aspect);
+        self.accrete.step(&frame, accrete_look, dt);
     }
 
     fn present(&mut self, paint: &Paint) {
@@ -251,11 +256,17 @@ impl App {
                 let picture = Picture::Ferro(&draw);
                 device.draw(&picture, &paint.jobs, &paint.textures, paint.pixels_per_point);
             }
+            EffectId::Accrete => {
+                let snapshot = self.accrete.snapshot();
+                let draw = accrete_pass::Draw { snapshot: &snapshot, glow: self.settings.glow };
+                let picture = Picture::Accrete(&draw);
+                device.draw(&picture, &paint.jobs, &paint.textures, paint.pixels_per_point);
+            }
         }
     }
 }
 
-fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook) {
+fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook, AccreteLook) {
     let string = StringLook {
         particles: settings.particles,
         color: settings.color,
@@ -270,7 +281,14 @@ fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook) {
     };
     let ferro =
         FerroLook { particles: settings.particles, color: settings.color, motion: settings.motion };
-    (string, nebula, ferro)
+    let accrete = AccreteLook {
+        particles: settings.particles,
+        color: settings.color,
+        motion: settings.motion,
+        symmetry: settings.symmetry,
+        seed: nebula_seed(settings.nebula_seed),
+    };
+    (string, nebula, ferro, accrete)
 }
 
 /// Width over height for the ferrofluid's screen rectangle.

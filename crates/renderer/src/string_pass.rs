@@ -5,8 +5,8 @@
 //! The scene is drawn into an HDR target. A half-resolution blur is added
 //! back and tonemapped onto the swapchain. When the device cannot filter
 //! `Rgba16Float`, the same scene is drawn straight to the swapchain.
-//! The nebula and the ferrofluid draw into that same HDR target, then the caller
-//! runs [`StringPass::encode_bloom`].
+//! The nebula, the ferrofluid, and accrete draw into that same HDR target, then
+//! the caller runs [`StringPass::encode_bloom`].
 
 use aether_string::Vec3;
 

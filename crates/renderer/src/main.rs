@@ -7,6 +7,7 @@
 //! The panel writes a settings line on stdout when a control changes.
 //! Escape closes the window. `S` hides and shows the panel.
 
+mod accrete_pass;
 mod app;
 mod ferro_mesh;
 mod ferro_pass;

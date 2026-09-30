@@ -25,6 +25,8 @@ pub enum EffectId {
     Nebula,
     /// Ferrofluid gathered by the screen edges and a hidden center magnet.
     Ferro,
+    /// A body that grows limbs and resorbs them.
+    Accrete,
 }
 
 /// How many displays a future build will cover.
@@ -139,24 +141,27 @@ pub struct Settings {
     /// On the string, a multiplier on sparks, embers, and their speed.
     /// On the nebula, the maximum birth rate. The music sets the nebula's rate
     /// and speed. On the ferrofluid, how much fluid there is.
+    /// On accrete, how many limbs the body may have.
     /// `0` emits nothing. `1` is nominal.
     #[serde(default = "default_amount")]
     pub particles: f32,
     /// On the string, a hue offset in turns.
     /// On the nebula, how fast the color drifts with the music.
     /// On the ferrofluid, a turn of the glob palette. `0` leaves each glob's
-    /// own color. Globs mix when they combine. On the other two, `0` holds
-    /// the sound's own color.
+    /// own color. Globs mix when they combine.
+    /// On accrete, how fast limb hues drift. `0` holds each limb's color.
+    /// Touching limbs mix. On the string and the nebula, `0` holds the
+    /// sound's own color.
     #[serde(default = "default_hue")]
     pub color: f32,
-    /// Scales idle drift, the camera, and the ferrofluid's pull.
+    /// Scales idle drift, the camera, the ferrofluid's pull, and accrete's flow.
     /// `0` holds the picture still.
     #[serde(default = "default_amount")]
     pub motion: f32,
-    /// Folds the nebula across its middle. The string and the ferrofluid ignore this.
+    /// Folds the nebula and accrete across the middle. The string and the ferrofluid ignore this.
     #[serde(default)]
     pub symmetry: bool,
-    /// Starting seed for the nebula's drift, warp, and color kicks.
+    /// Starting seed for the nebula's drift and for accrete's flow.
     /// The string and the ferrofluid ignore this. Range `0..=9999`.
     #[serde(default = "default_seed")]
     pub nebula_seed: i32,
@@ -457,5 +462,13 @@ mod tests {
         assert_eq!(line, "\"ferro\"");
         let back: EffectId = serde_json::from_str(&line).expect("ferro decodes");
         assert_eq!(back, EffectId::Ferro);
+    }
+
+    #[test]
+    fn accrete_effect_is_named_accrete() {
+        let line = serde_json::to_string(&EffectId::Accrete).expect("accrete encodes");
+        assert_eq!(line, "\"accrete\"");
+        let back: EffectId = serde_json::from_str(&line).expect("accrete decodes");
+        assert_eq!(back, EffectId::Accrete);
     }
 }

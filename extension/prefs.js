@@ -51,8 +51,8 @@ export default class AetherPreferences extends ExtensionPreferences {
         const look = new Adw.PreferencesGroup({
             title: _('Look'),
             description: _(
-                'Glow is shared. Particles: amount, ceiling, or fluid. '
-                + 'Color: hue, speed, or palette.',
+                'Glow is shared. Particles: amount, ceiling, fluid, or limbs. '
+                + 'Color: hue, speed, palette, or drift.',
             ),
         });
         page.add(look);
@@ -64,7 +64,7 @@ export default class AetherPreferences extends ExtensionPreferences {
             settings,
             'symmetry',
             _('Mirror'),
-            _('Symmetric nebula. String and ferrofluid ignore it.'),
+            _('Symmetric nebula and accrete. String and ferrofluid ignore it.'),
         ));
         look.add(intRow(settings, 'nebula-seed', _('Seed'), 0, 9999, 1));
 
@@ -89,10 +89,12 @@ function effectRow(settings) {
         _('Quantum string'),
         _('Nebula'),
         _('Ferrofluid'),
+        _('Accrete'),
     ], [
         'string',
         'nebula',
         'ferro',
+        'accrete',
     ]);
 }
 

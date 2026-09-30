@@ -144,4 +144,7 @@ assertEqual(written.symmetry, false, 'symmetry off');
 applySettings(target, {effect: 'ferro'});
 assertEqual(written.effect, 'ferro', 'ferro kept');
 
+applySettings(target, {effect: 'accrete'});
+assertEqual(written.effect, 'accrete', 'accrete kept');
+
 print('protocol ok');

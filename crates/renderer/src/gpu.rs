@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! A Vulkan surface that draws the string, the nebula, or the ferrofluid, then the egui panel.
+//! A Vulkan surface that draws the string, the nebula, the ferrofluid, or accrete, then the egui panel.
 
 use std::sync::Arc;
 
 use winit::window::Window;
 
+use crate::accrete_pass::{AccretePass, Draw as AccreteDraw};
 use crate::ferro_pass::{Draw as FerroDraw, FerroPass};
 use crate::mesh::Scene;
 use crate::nebula_pass::{Draw, NebulaPass};
@@ -19,6 +20,8 @@ pub(crate) enum Picture<'a> {
     Nebula(&'a Draw<'a>),
     /// Ferrofluid on the screen edges and a hidden center magnet.
     Ferro(&'a FerroDraw<'a>),
+    /// A body that grows limbs and resorbs them.
+    Accrete(&'a AccreteDraw<'a>),
 }
 
 /// A failed device or surface step.
@@ -53,6 +56,7 @@ pub(crate) struct Gpu {
     string: StringPass,
     nebula: NebulaPass,
     ferro: FerroPass,
+    accrete: AccretePass,
 }
 
 impl Gpu {
@@ -102,7 +106,14 @@ impl Gpu {
         );
         let ferro =
             FerroPass::new(&device, config.width, config.height, config.format, string.has_bloom());
-        Ok(Self { surface, device, queue, config, egui, string, nebula, ferro })
+        let accrete = AccretePass::new(
+            &device,
+            config.width,
+            config.height,
+            config.format,
+            string.has_bloom(),
+        );
+        Ok(Self { surface, device, queue, config, egui, string, nebula, ferro, accrete })
     }
 
     /// Updates the swapchain after a resize. Zero-sized frames are ignored.
@@ -116,6 +127,7 @@ impl Gpu {
         self.string.resize(&self.device, width, height);
         self.nebula.resize(&self.device, width, height);
         self.ferro.resize(&self.device, width, height);
+        self.accrete.resize(&self.device, width, height);
     }
 
     /// Draws `picture`, then paints `jobs` on top.
@@ -199,6 +211,13 @@ impl Gpu {
             Picture::Ferro(draw) => {
                 let hdr = self.string.hdr_view();
                 self.ferro.encode(encoder, &self.queue, view, hdr.as_ref(), draw);
+                if hdr.is_some() {
+                    self.string.encode_bloom(encoder, &self.queue, view, draw.glow);
+                }
+            }
+            Picture::Accrete(draw) => {
+                let hdr = self.string.hdr_view();
+                self.accrete.encode(encoder, &self.queue, view, hdr.as_ref(), draw);
                 if hdr.is_some() {
                     self.string.encode_bloom(encoder, &self.queue, view, draw.glow);
                 }

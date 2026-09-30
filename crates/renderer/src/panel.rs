@@ -93,6 +93,7 @@ fn apply_accent(ctx: &egui::Context, effect: EffectId) {
         EffectId::String => egui::Color32::from_rgb(140, 96, 242),
         EffectId::Nebula => egui::Color32::from_rgb(64, 180, 176),
         EffectId::Ferro => egui::Color32::from_rgb(120, 168, 190),
+        EffectId::Accrete => egui::Color32::from_rgb(196, 140, 92),
     };
     ctx.style_mut(|style| {
         style.visuals.selection.bg_fill = accent;
@@ -148,11 +149,13 @@ fn effect_row(ui: &mut egui::Ui, settings: &mut Settings) {
         EffectId::String => "Quantum string",
         EffectId::Nebula => "Nebula",
         EffectId::Ferro => "Ferrofluid",
+        EffectId::Accrete => "Accrete",
     };
     egui::ComboBox::from_id_salt("effect").selected_text(label).show_ui(ui, |ui| {
         ui.selectable_value(&mut settings.effect, EffectId::String, "Quantum string");
         ui.selectable_value(&mut settings.effect, EffectId::Nebula, "Nebula");
         ui.selectable_value(&mut settings.effect, EffectId::Ferro, "Ferrofluid");
+        ui.selectable_value(&mut settings.effect, EffectId::Accrete, "Accrete");
     });
 }
 
@@ -209,9 +212,9 @@ fn balance_rows(ui: &mut egui::Ui, settings: &mut Settings) {
 fn look_rows(ui: &mut egui::Ui, settings: &mut Settings) {
     slider(ui, &mut settings.glow, 0.0..=2.0, "Glow");
     slider(ui, &mut settings.particles, 0.0..=2.0, "Particles");
-    ui.label("Nebula: max rate. Music sets it. String: amount. Ferrofluid: fluid.");
+    ui.label("String: amount. Nebula: ceiling. Ferrofluid: fluid. Accrete: limbs.");
     slider(ui, &mut settings.color, 0.0..=1.0, "Color");
-    ui.label("Nebula: color speed. String: hue. Ferrofluid: palette.");
+    ui.label("String: hue. Nebula: speed. Ferrofluid: palette. Accrete: drift.");
     slider(ui, &mut settings.motion, 0.0..=2.0, "Motion");
     ui.checkbox(&mut settings.symmetry, "Mirror");
     seed_row(ui, settings);

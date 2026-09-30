@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Half-resolution gyroid march, an upsample into the shared HDR target, and
+//! Half-resolution nebula tunnel, an upsample into the shared HDR target, and
 //! additive gas puffs.
 //!
 //! Bloom stays in the string pass. When the device cannot filter
-//! `Rgba16Float`, the march is tonemapped straight onto the swapchain.
+//! `Rgba16Float`, the tunnel is tonemapped straight onto the swapchain.
 
 use aether_nebula::{Shape, Vec3};
 
@@ -29,7 +29,7 @@ const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 
 /// What one nebula frame needs from the simulation.
 pub(crate) struct Draw<'a> {
-    /// Body parameters for the march.
+    /// Body parameters for the tunnel.
     pub shape: &'a Shape,
     /// Gas and ejection quads.
     pub mesh: &'a Mesh,

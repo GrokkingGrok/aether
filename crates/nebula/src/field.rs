@@ -23,7 +23,7 @@ pub fn body_scale(frame: &FeatureFrame) -> f32 {
 /// How hard air and high-mid strip the surface.
 ///
 /// Zero leaves the smoke intact. The result stays inside `0..=1.6`. The shader
-/// keeps `1 - evaporation * 0.42` of the density, and the simulation turns
+/// keeps `1 - evaporation * 0.45` of the density, and the simulation turns
 /// that lost mass into gas.
 #[must_use]
 pub fn evaporation(frame: &FeatureFrame) -> f32 {
@@ -31,7 +31,7 @@ pub fn evaporation(frame: &FeatureFrame) -> f32 {
     stripped.clamp(0.0, 1.6)
 }
 
-/// Fold frequency of the gyroid.
+/// Filament frequency along the tunnel.
 ///
 /// Mids move it the most. Low-mid adds a slower change. Silence is `1`.
 #[must_use]
@@ -49,10 +49,11 @@ pub fn core_light(frame: &FeatureFrame) -> f32 {
 
 /// Cap on how far the smoke's pour eases, in world units.
 ///
-/// The camera stays outside this cap. The march does too.
+/// The camera distance stays outside this cap. The visible tunnel is larger
+/// and can leave the frame. It is not clipped to this cap.
 pub const MAX_ARM: f32 = 4.2;
 
-/// Camera distance. It sits outside [`MAX_ARM`] and outside the largest body.
+/// Camera distance. The eye stays outside [`MAX_ARM`].
 const CAMERA_DISTANCE: f32 = 6.1;
 
 /// How far the smoke wants to pour for this frame.
@@ -86,7 +87,8 @@ pub fn minor_onset(frame: &FeatureFrame) -> f32 {
 ///
 /// `motion` scales the drift. Zero keeps the eye where it is at any `time`.
 /// The camera looks at the origin with up as positive Y. It is not a flown
-/// camera. The distance stays outside the largest body and outside [`MAX_ARM`].
+/// camera. The eye stays outside [`MAX_ARM`]. The tunnel is drawn past that
+/// cap and can surround the view.
 #[must_use]
 pub fn camera_eye(time: f32, motion: f32) -> Vec3 {
     let turned = time * positive(motion);

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Steps the smoke: hue, pour, curl, drift, gas, and onset ejections.
+//! Steps the smoke: hue, pour, tunnel travel, drift, gas, and onset ejections.
 //!
 //! Color `0` follows the centroid and ignores beat kicks. Higher values speed
-//! the drift and enlarge the kicks. The pour, the curl, and the path across
-//! the frame all ease. A beat speeds that motion and bows the plumes. It does
-//! not teleport them. A new seed resets directions, warp frequencies, and the
-//! random stream. It leaves the current size, the place on the floor, and the
+//! the drift and enlarge the kicks. The pour, the travel through the tunnel,
+//! and the path of the mouth all ease. A beat speeds that travel. It does not
+//! teleport the pose. A new seed resets directions, warp frequencies, and the
+//! random stream. It leaves the current size, the place of the mouth, and the
 //! burst alone.
 
 use aether_analysis::{Bands, FeatureFrame};
@@ -29,10 +29,10 @@ const GAS_LIFE: f32 = 1.15;
 const EJECT_LIFE: f32 = 0.55;
 const ARM_RELEASE: f32 = 1.15;
 const FLOW_RELEASE: f32 = 1.15;
-/// How far the smoke may glide. Vertical room is the short side of the frame.
-const FLOOR_X: f32 = 1.75;
-const FLOOR_Y: f32 = 0.62;
-const FLOOR_Z: f32 = 1.35;
+/// How far the mouth may glide. The vertical limit sits past the frame.
+const FLOOR_X: f32 = 4.6;
+const FLOOR_Y: f32 = 3.3;
+const FLOOR_Z: f32 = 2.4;
 const PACE_RELEASE: f32 = 0.4;
 const BEAT_RELEASE: f32 = 0.4;
 const DEFAULT_SEED: u32 = 1;
@@ -95,9 +95,9 @@ pub struct Shape {
     pub motion: f32,
     /// Seconds since the simulation started. This advances even when `motion` is `0`.
     pub time: f32,
-    /// Where the smoke is drifting. The camera keeps looking at the origin.
+    /// Where the mouth is. The camera keeps looking at the origin.
     pub center: Vec3,
-    /// How far a beat is bowing the plumes. It eases back on its own.
+    /// Travel drive for the tunnel scroll. Motion `0` freezes the scroll.
     pub sway: f32,
 }
 
@@ -288,7 +288,7 @@ impl NebulaSim {
             motion: positive(look.motion),
             time: self.time,
             center: self.center,
-            sway: self.flow_push,
+            sway: self.glide * 0.85 + self.flow_push * 0.4,
         };
         Snapshot {
             shape,
@@ -342,8 +342,8 @@ impl NebulaSim {
             return;
         }
         let push = self.limbs[0]
-            .scale(self.glide * 0.42 * motion)
-            .add(self.limbs[1].scale(self.glide * 0.2 * motion));
+            .scale(self.glide * 0.7 * motion)
+            .add(self.limbs[1].scale(self.glide * 0.35 * motion));
         self.wander_vel = lerp_vec(self.wander_vel, push, dt, 1.35);
         self.center = soften_floor(self.center.add(self.wander_vel.scale(dt)));
     }

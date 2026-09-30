@@ -27,19 +27,19 @@ pub(crate) struct Mesh {
 pub(crate) fn build(snapshot: &Snapshot) -> Mesh {
     let mut vertices = Vec::new();
     for puff in &snapshot.puffs {
-        push_puff(&mut vertices, puff, snapshot.shape.color, snapshot.eye);
+        push_puff(&mut vertices, puff, snapshot.eye);
     }
     Mesh { vertices }
 }
 
-fn push_puff(out: &mut Vec<Vertex>, puff: &Puff, tint: [f32; 3], eye: Vec3) {
+fn push_puff(out: &mut Vec<Vertex>, puff: &Puff, eye: Vec3) {
     let life = puff.life.clamp(0.0, 1.0);
     let gain = if puff.gas { 0.85 + life * 0.9 } else { 1.5 + life * 1.6 };
     let size = puff.size * (0.55 + 0.45 * life);
     let (right, up) = sprite_axes(puff.position, eye);
     let right = right.scale(size);
     let up = up.scale(size);
-    let color = scale_color(tint, gain);
+    let color = scale_color(puff.color, gain);
     let position = puff.position;
     push_quad(
         out,
@@ -94,7 +94,13 @@ mod tests {
     #[test]
     fn a_puff_is_a_camera_facing_quad() {
         assert!(build(&still(Vec::new())).vertices.is_empty());
-        let puff = Puff { position: Vec3::new(0.2, 0.0, 0.0), life: 1.0, gas: true, size: 0.1 };
+        let puff = Puff {
+            position: Vec3::new(0.2, 0.0, 0.0),
+            life: 1.0,
+            gas: true,
+            size: 0.1,
+            color: [1.0, 1.0, 1.0],
+        };
         assert_eq!(build(&still(vec![puff])).vertices.len(), 6);
     }
 }

@@ -11,6 +11,7 @@ struct Uniforms {
     axis_a: vec4<f32>,
     axis_b: vec4<f32>,
     axis_c: vec4<f32>,
+    drift: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -33,7 +34,7 @@ fn vs(input: VertexIn) -> VertexOut {
     var output: VertexOut;
     output.clip = u.view_proj * vec4<f32>(input.position, 1.0);
     // Keep the tail of the uniform live so it matches the volume shader.
-    let tail = dot(u.arms, u.axis_c) + dot(u.axis_a, u.axis_b);
+    let tail = dot(u.arms, u.axis_c) + dot(u.axis_a, u.axis_b) + dot(u.drift, vec4<f32>(1.0));
     output.clip.x = output.clip.x + tail * 0.0;
     output.color = input.color;
     output.uv = input.uv;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Half-resolution march of smoke. Density is warped sheets gathered into a few
-// masses that drift apart with the low end. A miss returns the idle field
-// (0.015, 0.016, 0.02).
+// Half-resolution march of smoke plumes. Each plume is a tapered ribbon bent
+// by curl noise, and the whole figure drifts away from the origin. A miss
+// returns the idle field (0.015, 0.016, 0.02).
 
 struct Uniforms {
     inv_view_proj: mat4x4<f32>,
@@ -17,6 +17,8 @@ struct Uniforms {
     axis_a: vec4<f32>,
     axis_b: vec4<f32>,
     axis_c: vec4<f32>,
+    // smoke center xyz, sway in w
+    drift: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -43,67 +45,73 @@ fn unproject(ndc: vec3<f32>) -> vec3<f32> {
     return world.xyz / max(world.w, 1e-6);
 }
 
-fn gyroid(p: vec3<f32>) -> f32 {
-    return dot(sin(p), cos(p.zxy));
-}
-
-fn warp(q: vec3<f32>, freq: f32, phase: f32, amount: f32) -> vec3<f32> {
+// Curl of a trigonometric vector potential. Bridson's curl noise is built the
+// same way: the flow circulates, so a plume bends instead of inflating.
+fn curl_flow(p: vec3<f32>, t: f32, freq: f32) -> vec3<f32> {
+    let a = p * freq;
     return vec3<f32>(
-        sin(q.y * freq + phase),
-        sin(q.z * freq * 1.17 - phase * 0.7),
-        sin(q.x * freq * 0.86 + phase * 0.4),
-    ) * amount;
+        -cos(a.z - t * 0.7),
+        -cos(a.x + t * 0.4),
+        -cos(a.y + t),
+    ) * freq;
 }
 
-fn wisp(p: vec3<f32>, center: vec3<f32>, radius: f32, freq: f32, phase: f32) -> f32 {
-    var q = p - center;
-    let amount = radius * 0.62;
-    q = q + warp(q, freq, phase, amount);
-    q = q + warp(q.yzx, freq * 2.05, phase + 1.7, amount * 0.45);
-    let sheet = max(0.48 - abs(gyroid(q * (2.2 + freq * 0.35) + vec3<f32>(phase, 0.4, -phase))), 0.0);
-    let thread = max(0.26 - abs(gyroid(q.zxy * (3.8 + freq * 0.2) - vec3<f32>(0.2, phase, 1.1))), 0.0);
-    let fade = 1.0 - smoothstep(radius * 0.28, radius, length(q));
-    return (sheet * 1.25 + thread * 0.75) * fade;
+fn plume_length() -> f32 {
+    return clamp(max(u.arms.x, 0.0) * 0.38 + 0.22, 0.4, 1.55);
 }
 
-fn cover(p: vec3<f32>, center: vec3<f32>, radius: f32) -> f32 {
-    return 1.0 - smoothstep(radius * 0.15, radius * 2.4, length(p - center));
+fn ribbon(p: vec3<f32>, axis_in: vec3<f32>, span: f32, thick: f32, phase: f32, freq: f32, sway: f32) -> f32 {
+    let dir = axis_in / max(length(axis_in), 1e-4);
+    let along = dot(p, dir);
+    let u_along = along / max(span, 0.25);
+    let fade = smoothstep(-0.08, 0.3, u_along) * (1.0 - smoothstep(0.62, 1.02, u_along));
+    let spine = dir * along;
+    let bow = span * (0.16 + sway * 0.1);
+    let bend = curl_flow(spine, phase, freq) * bow
+        + curl_flow(spine, phase * 0.37 + 1.7, freq * 1.85) * bow * 0.4;
+    let lateral = bend - dir * dot(bend, dir);
+    let radial = length(p - spine - lateral);
+    let core = exp(-radial * radial / max(thick * thick, 1e-4));
+    let grain = 0.72 + 0.28 * sin(along * (2.2 + freq) + phase);
+    let haze = exp(-radial * radial / max(thick * thick * 5.0, 1e-4)) * 0.18;
+    return (core * grain + haze) * fade;
 }
 
 fn density(p_in: vec3<f32>) -> f32 {
-    var p = p_in;
+    var p = p_in - u.drift.xyz;
     if (u.arms.z > 0.5) {
         p.x = abs(p.x);
     }
+    let span = plume_length();
     let scale = max(u.color_scale.w, 0.05);
-    let pour = clamp(max(u.arms.x, 0.0) * 0.55, 0.12, 2.05);
-    let phase = u.arms.y;
-    let warp_time = u.eye_time.w * max(u.extra.z, 0.0);
+    let thick = clamp(0.3 + scale * 0.045, 0.3, 0.42);
+    let phase = u.arms.y + u.extra.y * 0.35;
+    let sway = clamp(u.drift.w, 0.0, 1.2);
     let folds = max(u.shape.y, 0.2);
-    let evaporation = u.shape.x;
-    let flatness = clamp(u.shape.z, 0.0, 1.0);
-    let width = u.extra.y;
-    let f0 = max(u.axis_a.w, 0.2);
-    let f1 = max(u.axis_b.w, 0.2);
-    let f2 = max(u.axis_c.w, 0.2);
-    // Off the origin, so folding x has a seam to show.
-    let origin = u.axis_a.xyz * 0.36 + u.axis_c.xyz * 0.18;
-    let radius = clamp(0.88 + scale * 0.08 - pour * 0.18, 0.55, 1.05);
-    let c0 = origin + u.axis_a.xyz * pour;
-    let c1 = origin * 0.25 + u.axis_b.xyz * pour * 0.8;
-    let c2 = u.axis_c.xyz * pour * 0.66 - origin * 0.4;
-    let drift = phase + warp_time * 0.35 + width;
-    var smoke = wisp(p, c0, radius * 1.05, f0 * (1.15 + folds * 0.08), drift);
-    smoke = smoke + wisp(p, c1, radius * 0.78, f1 * (1.4 + folds * 0.05), drift + 2.1);
-    smoke = smoke + wisp(p, c2, radius * 0.62, f2 * (0.95 + folds * 0.12), drift + 4.3);
-    let mask = max(cover(p, c0, radius), max(cover(p, c1, radius), cover(p, c2, radius)));
-    let ribbons = max(
-        0.16 - abs(gyroid(p * (1.55 + folds * 0.12) + vec3<f32>(phase, warp_time * 0.18, width))),
-        0.0,
+    let spread = 0.55 + folds * 0.08;
+    var smoke = ribbon(p, u.axis_a.xyz, span, thick, phase, max(u.axis_a.w, 0.2) * spread, sway);
+    smoke = smoke + ribbon(
+        p,
+        u.axis_b.xyz,
+        span * 0.74,
+        thick * 0.85,
+        phase + 2.1,
+        max(u.axis_b.w, 0.2) * spread,
+        sway,
     );
-    smoke = smoke + ribbons * mask * 2.4;
-    smoke = smoke - evaporation * 0.5;
-    return max(smoke, 0.0) * (1.0 - flatness * 0.45);
+    smoke = smoke + ribbon(
+        p,
+        u.axis_c.xyz,
+        span * 0.55,
+        thick * 0.72,
+        phase + 4.3,
+        max(u.axis_c.w, 0.2) * spread,
+        sway,
+    );
+    let evaporation = clamp(u.shape.x, 0.0, 1.6);
+    let flatness = clamp(u.shape.z, 0.0, 1.0);
+    smoke = smoke * (1.0 - evaporation * 0.42) * (1.0 - flatness * 0.4);
+    return max(smoke, 0.0);
 }
 
 fn tint_at(p: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
@@ -126,9 +134,8 @@ fn ray_sphere(origin: vec3<f32>, dir: vec3<f32>, radius: f32) -> vec2<f32> {
 }
 
 fn march_radius() -> f32 {
-    let scale = max(u.color_scale.w, 0.05);
-    let pour = clamp(max(u.arms.x, 0.0) * 0.55, 0.12, 2.05);
-    return min(pour + scale + 1.7, 4.4);
+    let reach = length(u.drift.xyz) + plume_length() + 1.05;
+    return min(max(reach, 1.4), 4.35);
 }
 
 @fragment

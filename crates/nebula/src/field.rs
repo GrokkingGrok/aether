@@ -23,7 +23,7 @@ pub fn body_scale(frame: &FeatureFrame) -> f32 {
 /// How hard air and high-mid strip the surface.
 ///
 /// Zero leaves the smoke intact. The result stays inside `0..=1.6`. The shader
-/// subtracts `evaporation * 0.5` from the density, and the simulation turns
+/// keeps `1 - evaporation * 0.42` of the density, and the simulation turns
 /// that lost mass into gas.
 #[must_use]
 pub fn evaporation(frame: &FeatureFrame) -> f32 {

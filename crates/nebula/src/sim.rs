@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Steps the smoke: hue, pour, burst, gas, and onset ejections.
+//! Steps the smoke: hue, pour, curl, drift, gas, and onset ejections.
 //!
 //! Color `0` follows the centroid and ignores beat kicks. Higher values speed
-//! the drift and enlarge the kicks. The pour eases toward the low end and the
-//! drift directions wander from the seed so the pose does not loop. A new seed
-//! resets directions, warp frequencies, and the random stream. It leaves the
-//! current size and burst alone.
+//! the drift and enlarge the kicks. The pour, the curl, and the path across
+//! the frame all ease. A beat speeds that motion and bows the plumes. It does
+//! not teleport them. A new seed resets directions, warp frequencies, and the
+//! random stream. It leaves the current size, the place on the floor, and the
+//! burst alone.
 
 use aether_analysis::{Bands, FeatureFrame};
 
@@ -26,8 +27,12 @@ const EJECT_CAP: usize = 200;
 const ACC_LIMIT: f32 = 28.0;
 const GAS_LIFE: f32 = 1.15;
 const EJECT_LIFE: f32 = 0.55;
-const BURST_RELEASE: f32 = 0.25;
-const ARM_RELEASE: f32 = 0.45;
+const ARM_RELEASE: f32 = 1.15;
+const FLOW_RELEASE: f32 = 1.15;
+/// How far the smoke may glide. Vertical room is the short side of the frame.
+const FLOOR_X: f32 = 1.75;
+const FLOOR_Y: f32 = 0.62;
+const FLOOR_Z: f32 = 1.35;
 const PACE_RELEASE: f32 = 0.4;
 const BEAT_RELEASE: f32 = 0.4;
 const DEFAULT_SEED: u32 = 1;
@@ -90,6 +95,10 @@ pub struct Shape {
     pub motion: f32,
     /// Seconds since the simulation started. This advances even when `motion` is `0`.
     pub time: f32,
+    /// Where the smoke is drifting. The camera keeps looking at the origin.
+    pub center: Vec3,
+    /// How far a beat is bowing the plumes. It eases back on its own.
+    pub sway: f32,
 }
 
 impl Default for Shape {
@@ -111,6 +120,8 @@ impl Default for Shape {
             hue_spread: 0.0,
             motion: 1.0,
             time: 0.0,
+            center: Vec3::default(),
+            sway: 0.0,
         }
     }
 }
@@ -126,6 +137,8 @@ pub struct Puff {
     pub gas: bool,
     /// Billboard radius.
     pub size: f32,
+    /// Color for this puff. A complement eases toward the body color from birth.
+    pub color: [f32; 3],
 }
 
 /// Everything the renderer needs to draw one frame of the nebula.
@@ -154,6 +167,16 @@ pub struct NebulaSim {
     limbs: [Vec3; 3],
     drift: [Vec3; 3],
     freq: [f32; 3],
+    scale: f32,
+    evap: f32,
+    fold_amount: f32,
+    flat: f32,
+    width: f32,
+    core: f32,
+    center: Vec3,
+    wander_vel: Vec3,
+    glide: f32,
+    flow_push: f32,
     grains: Vec<Grain>,
     gas_acc: f32,
     eject_acc: f32,
@@ -186,6 +209,16 @@ impl NebulaSim {
             limbs: [Vec3::default(); 3],
             drift: [Vec3::default(); 3],
             freq: [1.0; 3],
+            scale: 0.55,
+            evap: 0.0,
+            fold_amount: 1.0,
+            flat: 0.0,
+            width: 0.0,
+            core: 0.0,
+            center: Vec3::default(),
+            wander_vel: Vec3::default(),
+            glide: 0.0,
+            flow_push: 0.0,
             grains: Vec::new(),
             gas_acc: 0.0,
             eject_acc: 0.0,
@@ -201,21 +234,24 @@ impl NebulaSim {
     /// Advances the simulation by `dt` seconds.
     ///
     /// A non-finite or negative `dt` is treated as zero. Size, folds, pour, and
-    /// evaporation follow the current frame with no beat gate. An onset throws
-    /// one ejection burst for that analysis frame: redrawing the same frame
-    /// does not throw another. Changing [`Look::seed`] re-seeds directions and
-    /// the random stream without clearing the burst or the current pour.
+    /// evaporation ease toward the current frame with no beat gate. An onset
+    /// throws one ejection burst for that analysis frame: redrawing the same
+    /// frame does not throw another. Changing [`Look::seed`] re-seeds directions
+    /// and the random stream without clearing the burst, the pour, or the place
+    /// on the floor.
     pub fn step(&mut self, frame: &FeatureFrame, look: Look, dt: f32) {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.apply_seed(look.seed);
         self.time += dt;
         self.last_frame = *frame;
         self.last_look = look;
-        let decayed = self.burst * (-dt / BURST_RELEASE).exp();
-        self.burst = decayed.max(onset_sum(frame) * 1.2);
+        self.ease_burst(frame, dt);
         self.follow_pace(frame, dt);
         self.beat *= (-dt / BEAT_RELEASE).exp();
         self.ease_arm(frame, dt);
+        self.ease_body(frame, dt);
+        self.glide = ease(self.glide, music_level(frame), dt, 0.85);
+        self.glide_across(look, dt);
         let fresh = frame.onset != self.last_onset;
         if fresh {
             self.on_onset(frame, look);
@@ -233,27 +269,30 @@ impl NebulaSim {
     pub fn snapshot(&self) -> Snapshot {
         let frame = &self.last_frame;
         let look = self.last_look;
+        let live = gas_color(frame.centroid, self.hue);
         let shape = Shape {
-            scale: body_scale(frame),
+            scale: self.scale,
             arm_len: self.arm_len,
             limbs: self.limbs,
             freq: self.freq,
             phase: self.phase,
             symmetry: if look.symmetry { 1.0 } else { 0.0 },
-            evaporation: evaporation(frame),
-            folds: folds(frame),
-            flatness: positive(frame.flatness).clamp(0.0, 1.0),
-            core: core_light(frame),
+            evaporation: self.evap,
+            folds: self.fold_amount,
+            flatness: self.flat,
+            core: self.core,
             burst: self.burst,
-            width: positive(frame.width).clamp(0.0, 1.0),
-            color: gas_color(frame.centroid, self.hue),
+            width: self.width,
+            color: live,
             hue_spread: hue_spread(look.color, self.beat),
             motion: positive(look.motion),
             time: self.time,
+            center: self.center,
+            sway: self.flow_push,
         };
         Snapshot {
             shape,
-            puffs: self.grains.iter().map(Grain::view).collect(),
+            puffs: self.grains.iter().map(|grain| grain.view(live)).collect(),
             eye: camera_eye(self.time, look.motion),
         }
     }
@@ -278,10 +317,35 @@ impl NebulaSim {
         self.pace = released.max(activity);
     }
 
+    fn ease_burst(&mut self, frame: &FeatureFrame, dt: f32) {
+        let target = onset_sum(frame) * 1.1;
+        let tau = if target > self.burst { 0.12 } else { 0.5 };
+        self.burst = ease(self.burst, target, dt, tau);
+    }
+
     fn ease_arm(&mut self, frame: &FeatureFrame, dt: f32) {
-        let target = arm_target(frame);
-        let blend = 1.0 - (-dt / ARM_RELEASE).exp();
-        self.arm_len += (target - self.arm_len) * blend;
+        self.arm_len = ease(self.arm_len, arm_target(frame), dt, ARM_RELEASE);
+    }
+
+    fn ease_body(&mut self, frame: &FeatureFrame, dt: f32) {
+        self.scale = ease(self.scale, body_scale(frame), dt, 0.95);
+        self.evap = ease(self.evap, evaporation(frame), dt, 0.8);
+        self.fold_amount = ease(self.fold_amount, folds(frame), dt, 0.85);
+        self.flat = ease(self.flat, positive(frame.flatness).clamp(0.0, 1.0), dt, 0.65);
+        self.width = ease(self.width, positive(frame.width).clamp(0.0, 1.0), dt, 0.7);
+        self.core = ease(self.core, core_light(frame), dt, 0.4);
+    }
+
+    fn glide_across(&mut self, look: Look, dt: f32) {
+        let motion = positive(look.motion);
+        if motion < 1.0e-6 {
+            return;
+        }
+        let push = self.limbs[0]
+            .scale(self.glide * 0.42 * motion)
+            .add(self.limbs[1].scale(self.glide * 0.2 * motion));
+        self.wander_vel = lerp_vec(self.wander_vel, push, dt, 1.35);
+        self.center = soften_floor(self.center.add(self.wander_vel.scale(dt)));
     }
 
     fn on_onset(&mut self, frame: &FeatureFrame, look: Look) {
@@ -289,24 +353,20 @@ impl NebulaSim {
         let minor = minor_onset(frame);
         let spin = self.rng.signed();
         self.hue = wrap_unit(self.hue + hue_kick(major, minor, look.color, spin));
-        let phase_spin = self.rng.signed();
-        let shove = positive(look.motion) * (0.12 + major * 0.7 + minor * 0.22);
-        self.phase += phase_spin * shove;
         self.beat = self.beat.max(major * 0.8 + minor * 0.35);
+        let surge = positive(look.motion) * (major * 0.7 + minor * 0.25);
+        self.flow_push = self.flow_push.max(surge).min(1.2);
         if major > 1.0e-4 {
-            self.redirect(major);
+            self.nudge_drift(major);
         }
     }
 
-    fn redirect(&mut self, major: f32) {
-        let mix = (major * 0.5).clamp(0.0, 0.8);
-        for index in 0..3 {
-            let amount = mix * redirect_weight(index);
-            let aim = direction(&mut self.rng);
-            self.limbs[index] = blend_dir(self.limbs[index], aim, amount);
-            self.drift[index] = self.drift[index].scale(1.0 - amount);
+    fn nudge_drift(&mut self, major: f32) {
+        let impulse = (major * 0.08).min(0.2);
+        for slot in &mut self.drift {
+            let kick = Vec3::new(self.rng.signed(), self.rng.signed(), self.rng.signed());
+            *slot = slot.add(kick.scale(impulse));
         }
-        self.separate_limbs();
     }
 
     fn drift_hue(&mut self, look: Look, dt: f32) {
@@ -315,8 +375,9 @@ impl NebulaSim {
 
     fn advance_phase(&mut self, look: Look, dt: f32) {
         let motion = positive(look.motion);
-        self.phase += dt * motion * (0.17 + self.pace * 0.65);
-        self.phase = self.phase.rem_euclid(std::f32::consts::TAU);
+        self.flow_push *= (-dt / FLOW_RELEASE).exp();
+        let rate = motion * (0.07 + self.pace * 0.18 + self.flow_push * 0.45);
+        self.phase = (self.phase + dt * rate).rem_euclid(std::f32::consts::TAU);
     }
 
     fn drift_limbs(&mut self, look: Look, dt: f32) {
@@ -324,7 +385,7 @@ impl NebulaSim {
         if motion < 1.0e-6 {
             return;
         }
-        let drive = dt * motion * (0.08 + self.pace * 0.35);
+        let drive = dt * motion * (0.04 + self.pace * 0.1);
         let leak = (1.0 - dt * 0.12).clamp(0.0, 1.0);
         for index in 0..3 {
             let noise = Vec3::new(self.rng.signed(), self.rng.signed(), self.rng.signed());
@@ -372,40 +433,59 @@ impl NebulaSim {
             let eject = onset_sum(frame).min(1.5) * EJECT_PER_ONSET * particles;
             self.eject_acc = (self.eject_acc + eject).min(ACC_LIMIT);
         }
-        let scale = body_scale(frame);
-        self.spawn(scale, level, true);
-        self.spawn(scale, level, false);
+        self.spawn(level, true);
+        self.spawn(level, false);
     }
 
-    fn spawn(&mut self, scale: f32, level: f32, gas: bool) {
+    fn spawn(&mut self, level: f32, gas: bool) {
         let cap = if gas { GAS_CAP } else { EJECT_CAP };
         let life = if gas { GAS_LIFE } else { EJECT_LIFE };
         while self.accumulator(gas) >= 1.0 && self.count(gas) < cap {
             self.spend(gas);
-            let (position, travel) = self.puff_motion(scale);
+            let (position, travel) = self.puff_motion();
             let (cruise, size) = if gas {
                 (0.16 + self.rng.unit() * 0.28, 0.09 + self.rng.unit() * 0.07)
             } else {
                 (0.7 + self.rng.unit() * 0.9, 0.02 + self.rng.unit() * 0.025)
             };
-            self.grains.push(Grain::new(position, travel, cruise * level, cruise, life, size, gas));
+            let home = gas_color(self.last_frame.centroid, self.hue);
+            let complement = self.rng.unit() < 0.4;
+            let birth = if complement {
+                let turn = wrap_unit(self.hue + 0.5 + self.rng.signed() * 0.08);
+                gas_color(self.last_frame.centroid, turn)
+            } else {
+                home
+            };
+            self.grains.push(Grain::new(Born {
+                position,
+                heading: travel,
+                speed: cruise * level,
+                cruise,
+                span: life,
+                size,
+                gas,
+                complement,
+                birth,
+                home,
+            }));
         }
     }
 
-    fn puff_motion(&mut self, scale: f32) -> (Vec3, Vec3) {
+    fn puff_motion(&mut self) -> (Vec3, Vec3) {
         if self.rng.unit() < 0.72 {
             let axis = self.pick_limb();
-            let along = scale * 0.3 + self.rng.unit() * self.arm_len.max(scale * 0.25);
-            let side = direction(&mut self.rng).scale(scale * (0.04 + self.rng.unit() * 0.16));
-            let position = axis.scale(along).add(side);
+            let reach = self.arm_len.min(2.2);
+            let along = 0.15 + self.rng.unit() * reach * 0.5;
+            let side = direction(&mut self.rng).scale(0.04 + self.rng.unit() * self.scale * 0.12);
+            let position = self.center.add(axis.scale(along)).add(side);
             let outward =
                 axis.scale(0.7).add(side.normalize_or_zero().scale(0.3)).normalize_or_zero();
             let travel = if outward.length() > 0.0 { outward } else { axis };
             (position, travel)
         } else {
             let travel = direction(&mut self.rng);
-            let radius = scale * (0.7 + self.rng.unit() * 0.5);
-            (travel.scale(radius), travel)
+            let radius = 0.2 + self.rng.unit() * self.scale * 0.35;
+            (self.center.add(travel.scale(radius)), travel)
         }
     }
 
@@ -454,17 +534,26 @@ fn count_as_f32(count: usize) -> f32 {
     count as f32
 }
 
-fn redirect_weight(index: usize) -> f32 {
-    match index {
-        0 => 1.0,
-        1 => 0.7,
-        _ => 0.45,
-    }
+fn ease(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
+    let blend = 1.0 - (-dt / tau.max(1.0e-3)).exp();
+    current + (target - current) * blend
 }
 
-fn blend_dir(current: Vec3, aim: Vec3, amount: f32) -> Vec3 {
-    let mixed = current.scale(1.0 - amount).add(aim.scale(amount)).normalize_or_zero();
-    if mixed.length() > 0.0 { mixed } else { current }
+fn lerp_vec(current: Vec3, target: Vec3, dt: f32, tau: f32) -> Vec3 {
+    let blend = 1.0 - (-dt / tau.max(1.0e-3)).exp();
+    current.add(target.sub(current).scale(blend))
+}
+
+fn soften_floor(point: Vec3) -> Vec3 {
+    Vec3::new(soft_axis(point.x, FLOOR_X), soft_axis(point.y, FLOOR_Y), soft_axis(point.z, FLOOR_Z))
+}
+
+fn soft_axis(value: f32, limit: f32) -> f32 {
+    let excess = value.abs() - limit;
+    if excess <= 0.0 {
+        return value;
+    }
+    (limit + excess * 0.2).copysign(value)
 }
 
 fn push_apart(kept: Vec3, other: Vec3) -> Vec3 {
@@ -503,6 +592,17 @@ fn onset_sum(frame: &FeatureFrame) -> f32 {
         + positive(onset.air)
 }
 
+/// A complement ages from `birth` toward `home`. `remain` is `1` at birth.
+fn settled_color(birth: [f32; 3], home: [f32; 3], remain: f32) -> [f32; 3] {
+    let age = 1.0 - remain.clamp(0.0, 1.0);
+    let blend = age * age * (3.0 - 2.0 * age);
+    [
+        birth[0] + (home[0] - birth[0]) * blend,
+        birth[1] + (home[1] - birth[1]) * blend,
+        birth[2] + (home[2] - birth[2]) * blend,
+    ]
+}
+
 fn direction(rng: &mut Rng) -> Vec3 {
     let dir = Vec3::new(rng.signed(), rng.signed(), rng.signed()).normalize_or_zero();
     if dir.length() > 0.0 { dir } else { Vec3::new(0.0, 1.0, 0.0) }
@@ -521,26 +621,50 @@ struct Grain {
     span: f32,
     size: f32,
     gas: bool,
+    complement: bool,
+    birth: [f32; 3],
+    home: [f32; 3],
+}
+
+/// Birth parameters for one puff. Bundled so the constructor stays small.
+#[derive(Clone, Copy)]
+struct Born {
+    position: Vec3,
+    heading: Vec3,
+    speed: f32,
+    cruise: f32,
+    span: f32,
+    size: f32,
+    gas: bool,
+    complement: bool,
+    birth: [f32; 3],
+    home: [f32; 3],
 }
 
 impl Grain {
-    fn new(
-        position: Vec3,
-        heading: Vec3,
-        speed: f32,
-        cruise: f32,
-        span: f32,
-        size: f32,
-        gas: bool,
-    ) -> Self {
-        let heading = heading.normalize_or_zero();
+    fn new(born: Born) -> Self {
+        let heading = born.heading.normalize_or_zero();
         let heading = if heading.length() > 0.0 { heading } else { Vec3::new(0.0, 1.0, 0.0) };
-        Self { position, heading, speed, cruise, life: span, span, size, gas }
+        Self {
+            position: born.position,
+            heading,
+            speed: born.speed,
+            cruise: born.cruise,
+            life: born.span,
+            span: born.span,
+            size: born.size,
+            gas: born.gas,
+            complement: born.complement,
+            birth: born.birth,
+            home: born.home,
+        }
     }
 
-    fn view(&self) -> Puff {
-        let life = if self.span > 1.0e-4 { (self.life / self.span).clamp(0.0, 1.0) } else { 0.0 };
-        Puff { position: self.position, life, gas: self.gas, size: self.size }
+    fn view(&self, live: [f32; 3]) -> Puff {
+        let remain = if self.span > 1.0e-4 { (self.life / self.span).clamp(0.0, 1.0) } else { 0.0 };
+        let color =
+            if self.complement { settled_color(self.birth, self.home, remain) } else { live };
+        Puff { position: self.position, life: remain, gas: self.gas, size: self.size, color }
     }
 }
 
@@ -574,7 +698,7 @@ fn unit_from_bits(bits: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Look, NebulaSim};
+    use super::{FLOOR_X, FLOOR_Y, FLOOR_Z, Look, NebulaSim, settled_color};
     use crate::color::gas_color;
     use aether_analysis::{Bands, FeatureFrame};
 
@@ -768,6 +892,89 @@ mod tests {
         let settled = sim.mean_speed();
         assert!(!sim.snapshot().puffs.is_empty(), "grains died before they could stop");
         assert!(settled < moving * 0.15, "settled {settled} moving {moving}");
+    }
+
+    #[test]
+    fn a_complement_settles_toward_the_color_it_was_born_under() {
+        let birth = [0.1, 0.8, 0.9];
+        let home = [1.0, 0.4, 0.1];
+        let young = color_distance(settled_color(birth, home, 1.0), birth);
+        let old = color_distance(settled_color(birth, home, 0.0), home);
+        let mid = settled_color(birth, home, 0.5);
+        assert!(young < 1.0e-5, "{young}");
+        assert!(old < 1.0e-5, "{old}");
+        assert!(color_distance(mid, birth) > 0.2, "{mid:?}");
+        assert!(color_distance(mid, home) > 0.2, "{mid:?}");
+    }
+
+    #[test]
+    fn some_particles_are_born_off_the_live_color() {
+        let look = Look { particles: 2.0, ..Look::default() };
+        let shot = run(&bass(), look, 40);
+        let far = shot
+            .puffs
+            .iter()
+            .map(|puff| color_distance(puff.color, shot.shape.color))
+            .fold(0.0, f32::max);
+        assert!(far > 0.25, "{far}");
+    }
+
+    #[test]
+    fn an_onset_does_not_snap_the_pose() {
+        let look = Look::default();
+        let mut sim = NebulaSim::new();
+        for _ in 0..10 {
+            sim.step(&FeatureFrame::default(), look, 1.0 / 60.0);
+        }
+        let before = sim.snapshot().shape;
+        let onset = FeatureFrame {
+            onset: Bands { bass: 1.0, ..Bands::default() },
+            ..FeatureFrame::default()
+        };
+        sim.step(&onset, look, 1.0 / 60.0);
+        let after = sim.snapshot().shape;
+        let phase = (after.phase - before.phase).abs();
+        assert!(phase < 0.05, "{phase}");
+        let limbs = (0..3)
+            .map(|index| {
+                (after.limbs[index].x - before.limbs[index].x).abs()
+                    + (after.limbs[index].y - before.limbs[index].y).abs()
+                    + (after.limbs[index].z - before.limbs[index].z).abs()
+            })
+            .sum::<f32>();
+        assert!(limbs < 0.35, "{limbs}");
+    }
+
+    #[test]
+    fn the_smoke_glides_off_center_and_holds_when_motion_stops() {
+        let look = Look::default();
+        let mut sim = NebulaSim::new();
+        for _ in 0..180 {
+            sim.step(&bass(), look, 1.0 / 60.0);
+        }
+        let held = sim.snapshot().shape.center;
+        let moved = held.x.abs() + held.y.abs() + held.z.abs();
+        assert!(moved > 0.2, "{held:?}");
+        for _ in 0..60 {
+            sim.step(&bass(), Look { motion: 0.0, ..look }, 1.0 / 60.0);
+        }
+        let frozen = sim.snapshot().shape.center;
+        let delta =
+            (frozen.x - held.x).abs() + (frozen.y - held.y).abs() + (frozen.z - held.z).abs();
+        assert!(delta < 1.0e-5, "{delta}");
+    }
+
+    #[test]
+    fn the_glide_stays_on_the_floor() {
+        let look = Look { motion: 2.0, ..Look::default() };
+        let mut sim = NebulaSim::new();
+        for _ in 0..600 {
+            sim.step(&bass(), look, 1.0 / 60.0);
+        }
+        let center = sim.snapshot().shape.center;
+        assert!(center.x.abs() < FLOOR_X + 0.05, "{center:?}");
+        assert!(center.y.abs() < FLOOR_Y + 0.05, "{center:?}");
+        assert!(center.z.abs() < FLOOR_Z + 0.05, "{center:?}");
     }
 
     #[test]

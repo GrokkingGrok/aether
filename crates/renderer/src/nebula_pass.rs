@@ -133,6 +133,7 @@ impl NebulaPass {
             axis_a: [shape.limbs[0].x, shape.limbs[0].y, shape.limbs[0].z, shape.freq[0]],
             axis_b: [shape.limbs[1].x, shape.limbs[1].y, shape.limbs[1].z, shape.freq[1]],
             axis_c: [shape.limbs[2].x, shape.limbs[2].y, shape.limbs[2].z, shape.freq[2]],
+            drift: [shape.center.x, shape.center.y, shape.center.z, shape.sway],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
@@ -535,7 +536,7 @@ fn f32_u32(value: u32) -> f32 {
 }
 
 /// Bytes in [`VolumeUniform`]. `volume.wgsl` and `puff.wgsl` declare the same struct.
-const UNIFORM_BYTES: u64 = 256;
+const UNIFORM_BYTES: u64 = 272;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -550,6 +551,7 @@ struct VolumeUniform {
     axis_a: [f32; 4],
     axis_b: [f32; 4],
     axis_c: [f32; 4],
+    drift: [f32; 4],
 }
 
 #[cfg(test)]
@@ -606,6 +608,18 @@ mod tests {
 
     #[test]
     fn the_uniform_is_the_shader_struct() {
-        assert_eq!(std::mem::size_of::<VolumeUniform>(), 256);
+        assert_eq!(std::mem::size_of::<VolumeUniform>(), 272);
+    }
+
+    #[test]
+    fn the_nebula_shaders_validate() {
+        for source in [include_str!("shaders/volume.wgsl"), include_str!("shaders/puff.wgsl")] {
+            let module = wgpu::naga::front::wgsl::parse_str(source).expect("shader parses");
+            let mut validator = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::default(),
+            );
+            validator.validate(&module).expect("shader validates");
+        }
     }
 }

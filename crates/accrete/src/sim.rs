@@ -35,10 +35,12 @@ pub struct Limb {
 
 /// Knobs shared with the panel.
 ///
-/// `particles` is the limb budget. `0` clears the body. `color` is hue drift,
-/// and `0` holds each limb's color. `motion` scales the flow and the camera.
-/// `0` freezes positions, radii, births, and hues. `symmetry` folds the
-/// surface in the march. `seed` changes the flow.
+/// `particles` is the limb budget. `0` clears the body. A lower budget
+/// resorbs the extra limbs while motion is running, and drops them at once
+/// when motion is `0`. `color` is hue drift, and `0` holds each limb's color.
+/// `motion` scales the flow and the camera. `0` freezes positions, radii,
+/// births, and hues. `symmetry` folds the surface in the march. `seed`
+/// changes the flow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     /// Limb budget. `1` is 24 kernels, capped at 48. `0` clears the body.
@@ -86,6 +88,8 @@ struct Kernel {
 #[derive(Debug, Clone)]
 pub struct AccreteSim {
     kernels: Vec<Kernel>,
+    /// How many kernels the current budget keeps. The tail above this shrinks away.
+    budget: usize,
     time: f32,
     turn: f32,
     surge: f32,
@@ -104,20 +108,22 @@ impl Default for AccreteSim {
 impl AccreteSim {
     /// A compact body at the silence size.
     ///
-    /// The kernels already overlap, so the first frame is one body.
+    /// Limbs start on the core and overlap it, so the first frame is one body.
     #[must_use]
     pub fn new() -> Self {
         let mut sim = Self {
             kernels: Vec::new(),
+            budget: 0,
             time: 0.0,
             turn: 0.0,
             surge: 0.0,
-            merge: 0.14,
+            merge: 0.03,
             color: 0.0,
             seed: 1,
             symmetry: false,
         };
         let count = limb_count(1.0);
+        sim.budget = count;
         for index in 0..count {
             sim.kernels.push(kernel_at_start(index, sim.seed));
         }
@@ -133,8 +139,19 @@ impl AccreteSim {
         let motion = positive(look.motion);
         self.time += dt;
         self.turn += dt * motion;
-        self.resize(limb_count(look.particles));
-        if motion < 1.0e-6 || self.kernels.is_empty() {
+        let count = limb_count(look.particles);
+        if count == 0 {
+            self.kernels.clear();
+            self.budget = 0;
+            return;
+        }
+        self.budget = count;
+        while self.kernels.len() < count {
+            let index = self.kernels.len();
+            self.kernels.push(self.sprout(index));
+        }
+        if motion < 1.0e-6 {
+            self.kernels.truncate(count);
             return;
         }
         self.integrate(frame, motion, dt);
@@ -164,28 +181,16 @@ impl AccreteSim {
         }
     }
 
-    fn resize(&mut self, count: usize) {
-        if count == 0 {
-            self.kernels.clear();
-            return;
-        }
-        if count < self.kernels.len() {
-            self.kernels.truncate(count);
-            return;
-        }
-        while self.kernels.len() < count {
-            let index = self.kernels.len();
-            self.kernels.push(self.sprout(index));
-        }
-    }
-
     fn sprout(&self, index: usize) -> Kernel {
-        let host = self.kernels.first().map_or(Vec3::default(), |kernel| kernel.position);
+        let host =
+            self.kernels.first().map_or_else(|| home_point(self.seed), |kernel| kernel.position);
+        let core_radius = self.kernels.first().map_or(0.2, |kernel| kernel.radius);
         let dir = direction(index, self.seed);
+        let radius = 0.045;
         Kernel {
-            position: contain(host.add(dir.scale(0.22))),
+            position: contain(host.add(dir.scale(core_radius + radius * 0.5))),
             velocity: Vec3::default(),
-            radius: 0.05,
+            radius,
             hue: initial_hue(index),
         }
     }
@@ -196,28 +201,57 @@ impl AccreteSim {
         let onset = onset_sum(frame);
         self.surge = (self.surge * (-dt / 0.35).exp()).max(onset);
         let mid = positive(frame.bands.mid);
-        self.merge = (0.10 + mid * 0.22).clamp(0.08, 0.38);
+        self.merge = (0.018 + mid * 0.05).clamp(0.016, 0.09);
         let speed = (0.28 + low * 0.7 + self.surge * 1.1) * motion;
-        let reach = (0.16 + low * 0.42).min(0.7);
+        let reach = (0.48 + low * 0.22).min(0.72);
         let permutation = self.seed;
         let home = home_point(permutation);
         let drift = dt * self.color * (0.04 + positive(frame.centroid) * 0.08);
+        let anchor = Anchor {
+            home,
+            core: self.kernels.first().map_or(home, |kernel| kernel.position),
+            core_radius: self.kernels.first().map_or(0.2, |kernel| kernel.radius),
+            reach,
+        };
+        let pushes: Vec<Vec3> = (0..self.kernels.len())
+            .map(|index| separate(&self.kernels, index, permutation))
+            .collect();
         for (index, kernel) in self.kernels.iter_mut().enumerate() {
-            let goal = radius_goal(index, low, high, self.surge);
-            let ease = 1.0 - (-dt / 0.55).exp();
-            kernel.radius = (kernel.radius + (goal - kernel.radius) * ease).clamp(0.04, MAX_RADIUS);
+            let retiring = index >= self.budget;
+            let goal = if retiring { 0.02 } else { radius_goal(index, low, high, self.surge) };
+            let ease = 1.0 - (-dt / if retiring { 0.32 } else { 0.55 }).exp();
+            let floor = if retiring { 0.02 } else { 0.04 };
+            kernel.radius =
+                (kernel.radius + (goal - kernel.radius) * ease).clamp(floor, MAX_RADIUS);
             let mut velocity = kernel.velocity.scale((-dt / 0.45).exp());
             let accel = flow(kernel.position, permutation, high)
                 .scale(speed)
-                .add(homeward(kernel, index, reach, self.surge, motion, home));
-            velocity = velocity.add(accel.scale(dt));
+                .add(homeward(kernel, index, self.surge, motion, retiring, anchor));
+            let push = pushes.get(index).copied().unwrap_or_default();
+            velocity = velocity.add(accel.add(push).scale(dt));
             kernel.velocity = velocity;
             kernel.position = contain(kernel.position.add(velocity.scale(dt)));
-            if drift > 0.0 {
+            if drift > 0.0 && !retiring {
                 kernel.hue = (kernel.hue + drift).rem_euclid(1.0);
             }
         }
+        while self.kernels.len() > self.budget {
+            let tiny = self.kernels.last().is_some_and(|kernel| kernel.radius <= 0.03);
+            if !tiny {
+                break;
+            }
+            self.kernels.pop();
+        }
     }
+}
+
+/// Where a limb is sprung from.
+#[derive(Clone, Copy)]
+struct Anchor {
+    home: Vec3,
+    core: Vec3,
+    core_radius: f32,
+    reach: f32,
 }
 
 /// Eye position for a slow drift around the origin.
@@ -235,23 +269,55 @@ pub fn camera_eye(turn: f32) -> Vec3 {
 fn homeward(
     kernel: &Kernel,
     index: usize,
-    reach: f32,
     surge: f32,
     motion: f32,
-    home: Vec3,
+    retiring: bool,
+    anchor: Anchor,
 ) -> Vec3 {
-    let offset = kernel.position.sub(home);
+    if index == 0 {
+        let offset = kernel.position.sub(anchor.home);
+        return offset.scale(-1.1);
+    }
+    let offset = kernel.position.sub(anchor.core);
     let away = offset.length();
-    if away < 1.0e-4 {
+    let outward = if away < 1.0e-4 { direction(index, 1) } else { offset.scale(1.0 / away) };
+    let want = anchor.core_radius + kernel.radius * 0.55;
+    let mut accel = outward.scale(-(away - want) * 1.6);
+    if away > anchor.reach {
+        accel = accel.add(outward.scale(-(away - anchor.reach) * 3.0));
+    }
+    if retiring {
+        accel = accel.add(outward.scale(-1.4));
+    }
+    let kick = if surge > 0.0 { surge * 0.45 * motion } else { 0.0 };
+    accel.add(outward.scale(kick))
+}
+
+/// Pushes overlapping limbs apart so they do not sink into one or two piles.
+fn separate(kernels: &[Kernel], index: usize, seed: u32) -> Vec3 {
+    if index == 0 || index >= kernels.len() {
         return Vec3::default();
     }
-    let inward = offset.scale(-1.0 / away);
-    let mut pull = (away - reach).max(0.0) * 3.0 + 0.08;
-    if index != 0 && kernel.radius < 0.1 {
-        pull += 1.6;
+    let here = &kernels[index];
+    let mut push = Vec3::default();
+    for (other_index, other) in kernels.iter().enumerate() {
+        if other_index == index {
+            continue;
+        }
+        let delta = here.position.sub(other.position);
+        let dist = delta.length();
+        let limit = (here.radius + other.radius) * if other_index == 0 { 0.5 } else { 0.82 };
+        if dist < 1.0e-4 {
+            push = push.add(direction(index, seed).scale(0.3));
+            continue;
+        }
+        if dist < limit {
+            let overlap = (limit - dist).min(0.2);
+            push = push.add(delta.scale(overlap / dist * 7.0));
+        }
     }
-    let kick = if surge > 0.0 { surge * 0.35 * motion } else { 0.0 };
-    inward.scale(pull).add(offset.normalize_or_zero().scale(kick))
+    let length = push.length();
+    if length > 1.4 { push.scale(1.4 / length) } else { push }
 }
 
 /// Where the body prefers to sit. The seed moves this point. It does not teleport the kernels.
@@ -270,11 +336,16 @@ fn kernel_at_start(index: usize, seed: u32) -> Kernel {
 }
 
 fn initial_position(index: usize, seed: u32) -> Vec3 {
+    let home = home_point(seed);
     if index == 0 {
-        return Vec3::default();
+        return home;
     }
     let dir = direction(index, seed);
-    dir.scale(0.1 + unit_from(u32_from(index), seed) * 0.08)
+    let core_radius = radius_goal(0, 0.0, 0.0, 0.0);
+    let limb_radius = radius_goal(index, 0.0, 0.0, 0.0);
+    let spread = unit_from(u32_from(index), seed.wrapping_add(9));
+    let distance = core_radius + limb_radius * (0.35 + spread * 0.5);
+    contain(home.add(dir.scale(distance)))
 }
 
 fn direction(index: usize, seed: u32) -> Vec3 {
@@ -289,10 +360,11 @@ fn initial_hue(index: usize) -> f32 {
 }
 
 fn radius_goal(index: usize, low: f32, high: f32, surge: f32) -> f32 {
-    let base = if index == 0 { 0.30 } else { 0.12 };
-    let grown = base * (0.62 + low * 1.15 + surge * 0.45);
-    let eased = grown / (1.0 + high * 1.6);
-    eased.clamp(0.045, MAX_RADIUS)
+    let base = if index == 0 { 0.26 } else { 0.075 + unit_from(u32_from(index), 11) * 0.045 };
+    let grown = base * (0.72 + low * 1.05 + surge * 0.4);
+    let eased = grown / (1.0 + high * 1.5);
+    let cap = if index == 0 { MAX_RADIUS } else { 0.16 };
+    eased.clamp(0.04, cap)
 }
 
 fn contain(position: Vec3) -> Vec3 {
@@ -701,5 +773,74 @@ mod tests {
         sim.step(&FeatureFrame::default(), Look { seed: 9, ..Look::default() }, 1.0 / 60.0);
         assert_eq!(sim.kernels.len(), count);
         assert!(before.sub(sim.kernels[0].position).length() < 0.05);
+    }
+
+    #[test]
+    fn settled_limbs_do_not_pile_into_two_spheres() {
+        let sim = run(&FeatureFrame::default(), Look { particles: 1.5, ..Look::default() }, 240);
+        let kernels = &sim.kernels;
+        assert!(kernels.len() >= 24, "{}", kernels.len());
+        let mut worst = 0_usize;
+        for kernel in kernels {
+            let near = kernels
+                .iter()
+                .filter(|other| kernel.position.sub(other.position).length() < 0.14)
+                .count();
+            worst = worst.max(near);
+        }
+        assert!(worst * 3 <= kernels.len(), "worst pile {worst} of {}", kernels.len());
+        let core = kernels[0].radius;
+        let proud = kernels
+            .iter()
+            .skip(1)
+            .filter(|kernel| kernel.position.sub(kernels[0].position).length() > core * 0.75)
+            .count();
+        assert!(proud >= 8, "proud {proud} core {core}");
+    }
+
+    #[test]
+    fn a_raised_budget_keeps_the_new_limb_smaller_than_the_core() {
+        let look = Look { particles: 6.0 / 24.0, ..Look::default() };
+        let mut sim = run(&bass(), look, 90);
+        let before = sim.kernels.len();
+        let raised = Look { particles: 7.0 / 24.0, ..Look::default() };
+        sim.step(&bass(), raised, 1.0 / 60.0);
+        assert_eq!(sim.kernels.len(), before + 1);
+        let born = sim.kernels[before].radius;
+        assert!(born < 0.06, "{born}");
+        for _ in 0..120 {
+            sim.step(&bass(), raised, 1.0 / 60.0);
+        }
+        let core = sim.kernels[0].radius;
+        let limb = &sim.kernels[before];
+        assert!(limb.radius < core * 0.8, "limb {} core {core}", limb.radius);
+        let dist = limb.position.sub(sim.kernels[0].position).length();
+        assert!(dist > core * 0.45, "dist {dist} core {core}");
+    }
+
+    #[test]
+    fn lowering_the_budget_shrinks_a_limb_before_it_drops() {
+        let full = Look { particles: 8.0 / 24.0, ..Look::default() };
+        let mut sim = run(&FeatureFrame::default(), full, 100);
+        assert_eq!(sim.kernels.len(), 8);
+        let smaller = Look { particles: 4.0 / 24.0, ..Look::default() };
+        for _ in 0..6 {
+            sim.step(&FeatureFrame::default(), smaller, 1.0 / 60.0);
+        }
+        assert!(sim.kernels.len() > 4, "still resorbing {}", sim.kernels.len());
+        for _ in 0..90 {
+            sim.step(&FeatureFrame::default(), smaller, 1.0 / 60.0);
+        }
+        assert_eq!(sim.kernels.len(), 4);
+    }
+
+    #[test]
+    fn motion_zero_drops_extra_limbs_without_moving_the_rest() {
+        let mut sim = run(&FeatureFrame::default(), Look::default(), 5);
+        let kept = sim.kernels[0].position;
+        let frozen = Look { motion: 0.0, particles: 1.0 / 24.0, ..Look::default() };
+        sim.step(&FeatureFrame::default(), frozen, 1.0 / 60.0);
+        assert_eq!(sim.kernels.len(), 1);
+        assert!(kept.sub(sim.kernels[0].position).length() < 1.0e-5);
     }
 }

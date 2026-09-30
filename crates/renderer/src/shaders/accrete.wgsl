@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Half-resolution march of one body. The body is a smooth union of kernels.
+// Full-resolution march of one body. The body is a smooth union of kernels.
 // A miss stays the idle field, so the creature keeps empty space around it.
 // The idle field is (0.015, 0.016, 0.02).
+// light_dir.w is the viewport height in pixels, used to seat the silhouette.
 
 struct Uniforms {
     inv_view_proj: mat4x4<f32>,
@@ -59,7 +60,7 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
 
 fn field(p: vec3<f32>) -> f32 {
     let q = folded(p);
-    let k = max(u.shape.x, 0.08);
+    let k = max(u.shape.x, 0.012);
     let count = kernel_count();
     var dist = 8.0;
     for (var i = 0; i < MAX_KERNELS; i = i + 1) {
@@ -91,8 +92,14 @@ fn surface_color(p: vec3<f32>) -> vec3<f32> {
     return sum / max(weight, 1e-3);
 }
 
+fn pixel_world(t: f32) -> f32 {
+    // 50 degree vertical field of view: 2 * tan(25 deg) is about 0.932.
+    let height = max(u.light_dir.w, 1.0);
+    return t * 0.932 / height;
+}
+
 fn normal_at(p: vec3<f32>) -> vec3<f32> {
-    let e = 0.012;
+    let e = 0.0035;
     let dx = field(p + vec3<f32>(e, 0.0, 0.0)) - field(p - vec3<f32>(e, 0.0, 0.0));
     let dy = field(p + vec3<f32>(0.0, e, 0.0)) - field(p - vec3<f32>(0.0, e, 0.0));
     let dz = field(p + vec3<f32>(0.0, 0.0, e)) - field(p - vec3<f32>(0.0, 0.0, e));
@@ -148,16 +155,25 @@ fn fs(input: VertOut) -> @location(0) vec4<f32> {
     let enter = max(-toward - root, 0.02);
     let leave = -toward + root;
     var t = enter;
-    for (var step = 0; step < 64; step = step + 1) {
+    for (var step = 0; step < 128; step = step + 1) {
         if (t > leave) {
             break;
         }
         let p = eye + dir * t;
         let dist = field(p);
-        if (dist < 0.006) {
-            return vec4<f32>(tonemap(shade(p, dir)), 1.0);
+        let pixel = pixel_world(t);
+        if (dist < pixel * 0.85) {
+            var refined = t;
+            for (var sit = 0; sit < 5; sit = sit + 1) {
+                refined = refined + field(eye + dir * refined) * 0.85;
+            }
+            let seated = eye + dir * refined;
+            let gap = field(seated);
+            let cover = clamp(0.55 - gap / max(pixel, 1e-4), 0.0, 1.0);
+            let color = mix(FIELD, shade(seated, dir), cover);
+            return vec4<f32>(tonemap(color), 1.0);
         }
-        t = t + max(dist * 0.75, 0.008);
+        t = t + max(dist * 0.82, pixel * 0.45);
     }
     return vec4<f32>(tonemap(FIELD), 1.0);
 }

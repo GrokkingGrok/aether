@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Half-resolution march of the accrete body, then an upsample into the shared
-//! HDR target.
+//! Full-resolution march of the accrete body into the shared HDR target.
 //!
 //! Bloom stays in the string pass. When the device cannot filter
 //! `Rgba16Float`, the body is tonemapped straight onto the swapchain. A ray
@@ -25,14 +24,16 @@ pub(crate) struct AccretePass {
     march: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    bloom: Option<Bloom>,
+    /// The march target is the shared HDR buffer, so the shader skips its tonemap.
+    hdr: bool,
     size: (u32, u32),
 }
 
 impl AccretePass {
-    /// Creates the march and, when `bloom` is set, the half-resolution target.
+    /// Creates the full-resolution march.
     ///
-    /// `bloom` must match [`crate::string_pass::StringPass::has_bloom`].
+    /// `bloom` must match [`crate::string_pass::StringPass::has_bloom`]. When
+    /// it is set, the body is drawn into the shared HDR target.
     pub(crate) fn new(
         device: &wgpu::Device,
         width: u32,
@@ -49,20 +50,17 @@ impl AccretePass {
             march: march_pipeline(device, &layout, &module, format),
             uniform,
             bind,
-            bloom: bloom.then(|| Bloom::new(device, width, height)),
+            hdr: bloom,
             size: (width.max(1), height.max(1)),
         }
     }
 
-    /// Recreates the half-resolution target after a resize.
-    pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    /// Records the viewport size used to seat the silhouette.
+    pub(crate) fn resize(&mut self, _device: &wgpu::Device, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
         }
         self.size = (width, height);
-        if let Some(bloom) = &mut self.bloom {
-            bloom.resize(device, width, height);
-        }
     }
 
     /// Records the body into `hdr` when bloom exists, otherwise into `target`.
@@ -76,15 +74,15 @@ impl AccretePass {
         hdr: Option<&wgpu::TextureView>,
         draw: &Draw<'_>,
     ) {
-        let tonemap = self.bloom.is_none();
-        self.write_frame(queue, draw, tonemap);
-        let half = self.bloom.as_ref().map(|bloom| bloom.half.clone());
-        if let (Some(hdr), Some(half)) = (hdr, half) {
-            self.draw_march(encoder, &half);
-            self.draw_upsample(encoder, hdr);
-        } else {
-            self.draw_march(encoder, target);
+        if self.hdr
+            && let Some(hdr) = hdr
+        {
+            self.write_frame(queue, draw, false);
+            self.draw_march(encoder, hdr);
+            return;
         }
+        self.write_frame(queue, draw, true);
+        self.draw_march(encoder, target);
     }
 
     fn write_frame(&self, queue: &wgpu::Queue, draw: &Draw<'_>, tonemap: bool) {
@@ -107,7 +105,7 @@ impl AccretePass {
                 if tonemap { 1.0 } else { 0.0 },
                 f32_usize(count),
             ],
-            light_dir: [light[0], light[1], light[2], 0.0],
+            light_dir: [light[0], light[1], light[2], f32_u32(self.size.1)],
             kernels,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -124,49 +122,6 @@ impl AccretePass {
         pass.set_pipeline(&self.march);
         pass.set_bind_group(0, &self.bind, &[]);
         pass.draw(0..3, 0..1);
-    }
-
-    fn draw_upsample(&self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView) {
-        let Some(bloom) = &self.bloom else {
-            return;
-        };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("accrete-upsample"),
-            color_attachments: &[Some(color_attachment(
-                hdr,
-                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-            ))],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&bloom.upsample);
-        pass.set_bind_group(0, &bloom.blit, &[]);
-        pass.draw(0..3, 0..1);
-    }
-}
-
-struct Bloom {
-    upsample: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    half: wgpu::TextureView,
-    blit: wgpu::BindGroup,
-}
-
-impl Bloom {
-    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let layout = texture_layout(device);
-        let upsample = fullscreen_pipeline(device, &layout);
-        let sampler = linear_sampler(device);
-        let half = half_view(device, width, height);
-        let blit = texture_bind(device, &layout, &half, &sampler);
-        Self { upsample, layout, sampler, half, blit }
-    }
-
-    fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        self.half = half_view(device, width, height);
-        self.blit = texture_bind(device, &self.layout, &self.half, &self.sampler);
     }
 }
 
@@ -230,42 +185,6 @@ fn march_pipeline(
     })
 }
 
-fn fullscreen_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    let module = shader(device, "accrete-upsample", include_str!("shaders/copy.wgsl"));
-    let pipeline_layout = pipeline_layout(device, layout);
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("accrete-upsample"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba16Float,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview: None,
-        cache: None,
-    })
-}
-
 fn pipeline_layout(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::PipelineLayout {
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("accrete"),
@@ -297,30 +216,6 @@ fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-fn texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("accrete-upsample"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
-
 fn uniform_bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -333,60 +228,12 @@ fn uniform_bind(
     })
 }
 
-fn texture_bind(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    view: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("accrete-upsample"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-        ],
-    })
-}
-
 fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("accrete"),
         size,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    })
-}
-
-fn half_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("accrete-half"),
-            size: wgpu::Extent3d {
-                width: (width / 2).max(1),
-                height: (height / 2).max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-fn linear_sampler(device: &wgpu::Device) -> wgpu::Sampler {
-    device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("accrete-linear"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
-        ..Default::default()
     })
 }
 

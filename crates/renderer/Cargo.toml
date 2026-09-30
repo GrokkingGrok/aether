@@ -1,0 +1,33 @@
+[package]
+name = "aether"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Fullscreen Aether window"
+
+[[bin]]
+name = "aether"
+path = "src/main.rs"
+
+[dependencies]
+aether-analysis = { path = "../analysis" }
+aether-audio = { path = "../audio" }
+aether-nebula = { path = "../nebula" }
+aether-protocol = { path = "../protocol" }
+aether-string = { path = "../string" }
+bytemuck = { version = "1", features = ["derive"] }
+egui = "0.31"
+egui-wgpu = "0.31"
+# The clipboard feature uses smithay-clipboard on the same Wayland display as
+# the window. Closing the window then segfaults in libwayland. The panel has
+# no text field, so the in-process clipboard fallback is enough.
+egui-winit = { version = "0.31", default-features = false, features = ["wayland"] }
+glam = "0.29"
+pollster = "0.4"
+wgpu = "24"
+winit = "0.30"
+
+[lints]
+workspace = true

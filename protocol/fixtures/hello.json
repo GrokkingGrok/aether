@@ -1,0 +1,28 @@
+{
+  "op": "hello",
+  "settings": {
+    "display_mode": "single",
+    "target_display": "HDMI-1",
+    "renderer_command": "aether",
+    "effect": "string",
+    "sensitivity": 1.0,
+    "dynamics": 0.7,
+    "release": 0.25,
+    "emphasis": {
+      "low": 1.0,
+      "high": 1.0
+    },
+    "panel_open": true
+  },
+  "displays": [
+    {
+      "connector": "HDMI-1",
+      "x": 0,
+      "y": 0,
+      "width": 1920,
+      "height": 1080,
+      "primary": true,
+      "scale": 1.0
+    }
+  ]
+}

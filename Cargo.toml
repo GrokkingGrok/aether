@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/analysis",
+    "crates/audio",
+    "crates/nebula",
+    "crates/protocol",
+    "crates/renderer",
+    "crates/string",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+rust-version = "1.92"
+
+[workspace.lints.rust]
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }

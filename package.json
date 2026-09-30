@@ -1,0 +1,13 @@
+{
+  "name": "aether",
+  "private": true,
+  "type": "module",
+  "description": "Lint tooling for the Aether GNOME extension. The extension zip does not include this file.",
+  "scripts": {
+    "lint": "eslint extension tests"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.28.0",
+    "eslint": "^9.28.0"
+  }
+}

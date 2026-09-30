@@ -1,0 +1,6 @@
+style_edition = "2024"
+max_width = 100
+use_small_heuristics = "Max"
+newline_style = "Unix"
+# `group_imports` and `imports_granularity` need nightly rustfmt. Stable 1.92
+# ignores them, so they stay off until the toolchain can enforce them.

@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<schemalist gettext-domain="aether@grokkinggrok">
+  <schema id="org.gnome.shell.extensions.aether" path="/org/gnome/shell/extensions/aether/">
+    <key name="renderer-command" type="s">
+      <default>'aether'</default>
+      <summary>Renderer command</summary>
+      <description>Program name looked up on PATH, then in ~/.local/bin.</description>
+    </key>
+    <key name="display-mode" type="s">
+      <choices>
+        <choice value="single"/>
+        <choice value="mirror"/>
+        <choice value="span"/>
+      </choices>
+      <default>'single'</default>
+      <summary>Display mode</summary>
+      <description>single uses one connector. mirror and span are reserved for later versions.</description>
+    </key>
+    <key name="target-display" type="s">
+      <default>''</default>
+      <summary>Target display</summary>
+      <description>Connector name for single-display mode. Empty uses the primary display.</description>
+    </key>
+    <key name="effect" type="s">
+      <choices>
+        <choice value="string"/>
+        <choice value="nebula"/>
+      </choices>
+      <default>'string'</default>
+      <summary>Effect</summary>
+      <description>Picture to draw. string is the quantum string. nebula is the volumetric body.</description>
+    </key>
+    <key name="sensitivity" type="d">
+      <range min="0.25" max="4"/>
+      <default>1.0</default>
+      <summary>Sensitivity</summary>
+      <description>Scales how large the sound appears. 1 aims at a typical music level.</description>
+    </key>
+    <key name="dynamics" type="d">
+      <range min="0.35" max="1.4"/>
+      <default>0.7</default>
+      <summary>Dynamics</summary>
+      <description>Exponent on band energy. Lower values keep quiet sounds easier to see.</description>
+    </key>
+    <key name="release" type="d">
+      <range min="0.1" max="0.5"/>
+      <default>0.25</default>
+      <summary>Release</summary>
+      <description>Seconds a band takes to fall after the sound does.</description>
+    </key>
+    <key name="emphasis-low" type="d">
+      <range min="0" max="2"/>
+      <default>1</default>
+      <summary>Low emphasis</summary>
+      <description>Picture weight for sub, bass, and low mid. 1 matches the speakers. Mid stays at full strength.</description>
+    </key>
+    <key name="emphasis-high" type="d">
+      <range min="0" max="2"/>
+      <default>1</default>
+      <summary>High emphasis</summary>
+      <description>Picture weight for high mid and air. 1 matches the speakers. Mid stays at full strength.</description>
+    </key>
+    <key name="glow" type="d">
+      <range min="0" max="2"/>
+      <default>1</default>
+      <summary>Glow</summary>
+      <description>Bloom strength. 1 is nominal. This does not move the picture.</description>
+    </key>
+    <key name="particles" type="d">
+      <range min="0" max="2"/>
+      <default>1</default>
+      <summary>Particles</summary>
+      <description>String: multiplier on sparks and embers. Nebula: maximum birth rate. The music sets the nebula's rate and speed. 0 emits nothing.</description>
+    </key>
+    <key name="color" type="d">
+      <range min="0" max="1"/>
+      <default>0</default>
+      <summary>Color</summary>
+      <description>On the string, a hue offset in turns. On the nebula, how fast color drifts with the music. 0 holds the sound's own color.</description>
+    </key>
+    <key name="motion" type="d">
+      <range min="0" max="2"/>
+      <default>1</default>
+      <summary>Motion</summary>
+      <description>Scales idle drift and the camera. 0 holds the picture still.</description>
+    </key>
+    <key name="symmetry" type="b">
+      <default>false</default>
+      <summary>Mirror</summary>
+      <description>Folds the nebula across its middle so it is symmetric. The string ignores this.</description>
+    </key>
+    <key name="nebula-seed" type="i">
+      <range min="0" max="9999"/>
+      <default>1</default>
+      <summary>Seed</summary>
+      <description>Starting seed for the nebula's drift, warp, and color kicks. The string ignores this.</description>
+    </key>
+    <key name="panel-open" type="b">
+      <default>true</default>
+      <summary>Panel open</summary>
+      <description>Whether the on-screen panel is visible. S toggles it.</description>
+    </key>
+  </schema>
+</schemalist>

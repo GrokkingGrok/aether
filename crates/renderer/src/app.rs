@@ -247,11 +247,7 @@ impl App {
             EffectId::Ferro => {
                 let snapshot = self.ferro.snapshot();
                 let mesh = ferro_mesh::build(&snapshot);
-                let draw = ferro_pass::Draw {
-                    mesh: &mesh,
-                    highlight: snapshot.highlight,
-                    glow: self.settings.glow,
-                };
+                let draw = ferro_pass::Draw { mesh: &mesh, glow: self.settings.glow };
                 let picture = Picture::Ferro(&draw);
                 device.draw(&picture, &paint.jobs, &paint.textures, paint.pixels_per_point);
             }

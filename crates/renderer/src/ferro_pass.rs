@@ -9,8 +9,8 @@
 use crate::ferro_mesh::{self, Mesh, Vertex};
 use crate::string_pass::FIELD;
 
-const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x3];
 
 const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -27,10 +27,8 @@ const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 
 /// What one ferrofluid frame needs from the simulation.
 pub(crate) struct Draw<'a> {
-    /// Droplet quads.
+    /// Droplet quads. Color lives on the vertices.
     pub mesh: &'a Mesh,
-    /// Specular color. The body stays dark.
-    pub highlight: [f32; 3],
     /// Bloom strength. The string pass applies it after this surface.
     pub glow: f32,
 }
@@ -104,22 +102,15 @@ impl FerroPass {
         draw: &Draw<'_>,
     ) {
         let tonemap = hdr.is_none();
-        self.write_frame(queue, draw, tonemap);
+        self.write_frame(queue, tonemap);
         self.write_vertices(queue, &draw.mesh.vertices);
         self.draw_splat(encoder, vertex_limit(draw.mesh.vertices.len()));
         let output = hdr.unwrap_or(target);
         self.draw_shade(encoder, output);
     }
 
-    fn write_frame(&self, queue: &wgpu::Queue, draw: &Draw<'_>, tonemap: bool) {
-        let uniform = ShadeUniform {
-            highlight: [
-                draw.highlight[0],
-                draw.highlight[1],
-                draw.highlight[2],
-                if tonemap { 1.0 } else { 0.0 },
-            ],
-        };
+    fn write_frame(&self, queue: &wgpu::Queue, tonemap: bool) {
+        let uniform = ShadeUniform { flags: [if tonemap { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0] };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
@@ -170,7 +161,8 @@ impl FerroPass {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ShadeUniform {
-    highlight: [f32; 4],
+    /// `x` is 1 when the shade pass tonemaps. Matches `flags` in the shader.
+    flags: [f32; 4],
 }
 
 fn splat_pipeline(
@@ -322,7 +314,7 @@ fn vertex_buffer(device: &wgpu::Device) -> wgpu::Buffer {
 
 fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
-        array_stride: u64::try_from(std::mem::size_of::<Vertex>()).unwrap_or(16),
+        array_stride: u64::try_from(std::mem::size_of::<Vertex>()).unwrap_or(28),
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &ATTRIBUTES,
     }

@@ -78,7 +78,7 @@
       <range min="0" max="1"/>
       <default>0</default>
       <summary>Color</summary>
-      <description>On the string, a hue offset in turns. On the nebula, how fast color drifts with the music. On the ferrofluid, the highlight hue. 0 is silver there, and holds the sound's own color on the other two.</description>
+      <description>On the string, a hue offset in turns. On the nebula, how fast color drifts with the music. On the ferrofluid, a turn of the glob palette. 0 leaves each glob's own color. Globs mix when they combine.</description>
     </key>
     <key name="motion" type="d">
       <range min="0" max="2"/>

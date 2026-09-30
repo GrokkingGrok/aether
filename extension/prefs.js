@@ -52,7 +52,7 @@ export default class AetherPreferences extends ExtensionPreferences {
             title: _('Look'),
             description: _(
                 'Glow is shared. Particles: amount, ceiling, or fluid. '
-                + 'Color: hue, speed, or highlight.',
+                + 'Color: hue, speed, or palette.',
             ),
         });
         page.add(look);

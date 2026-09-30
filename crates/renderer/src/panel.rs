@@ -211,7 +211,7 @@ fn look_rows(ui: &mut egui::Ui, settings: &mut Settings) {
     slider(ui, &mut settings.particles, 0.0..=2.0, "Particles");
     ui.label("Nebula: max rate. Music sets it. String: amount. Ferrofluid: fluid.");
     slider(ui, &mut settings.color, 0.0..=1.0, "Color");
-    ui.label("Nebula: color speed. String: hue. Ferrofluid: highlight.");
+    ui.label("Nebula: color speed. String: hue. Ferrofluid: palette.");
     slider(ui, &mut settings.motion, 0.0..=2.0, "Motion");
     ui.checkbox(&mut settings.symmetry, "Mirror");
     seed_row(ui, settings);

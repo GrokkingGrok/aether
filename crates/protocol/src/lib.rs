@@ -144,8 +144,9 @@ pub struct Settings {
     pub particles: f32,
     /// On the string, a hue offset in turns.
     /// On the nebula, how fast the color drifts with the music.
-    /// On the ferrofluid, the highlight hue. `0` is silver there, and holds
-    /// the sound's own color on the other two.
+    /// On the ferrofluid, a turn of the glob palette. `0` leaves each glob's
+    /// own color. Globs mix when they combine. On the other two, `0` holds
+    /// the sound's own color.
     #[serde(default = "default_hue")]
     pub color: f32,
     /// Scales idle drift, the camera, and the ferrofluid's pull.

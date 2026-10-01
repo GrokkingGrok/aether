@@ -73,6 +73,7 @@ export function settingsMessage(settings) {
         particles: settings.get_double('particles'),
         color: settings.get_double('color'),
         motion: settings.get_double('motion'),
+        size: settings.get_double('size'),
         symmetry: settings.get_boolean('symmetry'),
         nebula_seed: settings.get_int('nebula-seed'),
         panel_open: settings.get_boolean('panel-open'),
@@ -118,6 +119,7 @@ export function applySettings(target, snapshot) {
     target.set_double('particles', clamp(snapshot.particles, 0, 2, 1));
     target.set_double('color', clamp(snapshot.color, 0, 1, 0));
     target.set_double('motion', clamp(snapshot.motion, 0, 2, 1));
+    target.set_double('size', clamp(snapshot.size, 0, 2, 1));
     target.set_boolean('symmetry', snapshot.symmetry === true);
     target.set_int('nebula-seed', clampInt(snapshot.nebula_seed, 0, 9999, 1));
     target.set_boolean('panel-open', snapshot.panel_open !== false);

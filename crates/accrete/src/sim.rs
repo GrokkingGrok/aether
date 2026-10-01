@@ -6,22 +6,33 @@
 //! Each pulse gives only some of them the energy to break away. A glob that
 //! gets free is a body of its own and can grow smaller globs. Bodies merge
 //! when they overlap and can separate again. Mids turn the way globs hang.
-//! Highs set how far they may travel. Touching limbs mix hue. The Color
+//! Highs set how far they may travel. The Size slider is the average main
+//! body, and loudness times the pace of the onsets moves it between 10% and
+//! 75% of the screen height. Smaller globs stay a fraction of their parent
+//! and grow out through the surface. Touching limbs mix hue. The Color
 //! slider drifts hue, and `0` holds each limb's own color.
 
-use aether_analysis::FeatureFrame;
+use aether_analysis::{FeatureFrame, NOMINAL_LOUDNESS};
 
 use crate::vec3::Vec3;
 
 /// How far a kernel center plus its radius may sit from the origin.
 ///
 /// The camera sits outside this, so the body stays an object in the frame.
-pub const MAX_EXTENT: f32 = 1.12;
+pub const MAX_EXTENT: f32 = 2.0;
 
 /// Rest distance of the eye from the origin.
 const CAMERA_DISTANCE: f32 = 3.6;
 
-const MAX_RADIUS: f32 = 0.36;
+/// Vertical field of view, in radians. Matches the march camera.
+const FOV_Y: f32 = 50.0 * std::f32::consts::PI / 180.0;
+
+/// Smallest main body, as a fraction of the screen height.
+const MIN_SCREEN: f32 = 0.10;
+
+/// Largest main body, as a fraction of the screen height.
+const MAX_SCREEN: f32 = 0.75;
+
 const BASE_LIMBS: f32 = 24.0;
 const MAX_LIMBS: usize = 48;
 
@@ -42,8 +53,9 @@ pub struct Limb {
 /// A lower limit resorbs the extra limbs while motion is running, and drops
 /// them at once when motion is `0`. `color` is hue drift, and `0` holds each
 /// limb's color. `motion` scales the flow and the camera. `0` freezes
-/// positions, radii, births, and hues. `symmetry` folds the surface in the
-/// march. `seed` changes the resting arrangement.
+/// positions, radii, births, hues, and the body size. `size` is the average
+/// main body. `symmetry` folds the surface in the march. `seed` changes the
+/// resting arrangement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     /// Limb limit. `1` is 24 kernels, capped at 48. `0` clears the body.
@@ -53,6 +65,9 @@ pub struct Look {
     pub color: f32,
     /// Flow and camera speed. `0` freezes the body.
     pub motion: f32,
+    /// Average main-body size. `0` is 10% of the screen height, `1` is the
+    /// middle, and `2` is 75%. Loudness times pace moves the body around it.
+    pub size: f32,
     /// Folds the surface across x in the march.
     pub symmetry: bool,
     /// Curl permutation. Changing it does not move the kernels by itself.
@@ -61,7 +76,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { particles: 1.0, color: 0.0, motion: 1.0, symmetry: false, seed: 1 }
+        Self { particles: 1.0, color: 0.0, motion: 1.0, size: 1.0, symmetry: false, seed: 1 }
     }
 }
 
@@ -78,6 +93,8 @@ pub struct Snapshot {
     pub symmetry: bool,
     /// Camera phase. Motion `0` stops this advancing.
     pub turn: f32,
+    /// World radius of the main body. Crease shading scales with it.
+    pub body: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -114,6 +131,12 @@ pub struct AccreteSim {
     color: f32,
     seed: u32,
     symmetry: bool,
+    /// Eased world radius of a main body.
+    girth: f32,
+    /// Smoothed onset energy. This is the pace in the size product.
+    pace: f32,
+    /// Size slider, `0..=2`.
+    size: f32,
 }
 
 impl Default for AccreteSim {
@@ -123,7 +146,7 @@ impl Default for AccreteSim {
 }
 
 impl AccreteSim {
-    /// A few bodies at the silence size.
+    /// One main body at the silence size.
     ///
     /// Bass and sub raise more globs up to the particle limit.
     #[must_use]
@@ -141,10 +164,11 @@ impl AccreteSim {
             color: 0.0,
             seed: 1,
             symmetry: false,
+            girth: silence_girth(),
+            pace: 0.0,
+            size: 1.0,
         };
-        for _ in 0..3 {
-            sim.sprout_root();
-        }
+        sim.sprout_root();
         sim
     }
 
@@ -154,6 +178,7 @@ impl AccreteSim {
         self.color = if look.color.is_finite() { look.color.clamp(0.0, 1.0) } else { 0.0 };
         self.seed = look.seed;
         self.symmetry = look.symmetry;
+        self.size = if look.size.is_finite() { look.size.clamp(0.0, 2.0) } else { 1.0 };
         let motion = positive(look.motion);
         self.time += dt;
         self.turn += dt * motion;
@@ -198,13 +223,14 @@ impl AccreteSim {
                 .map(|kernel| Limb {
                     position: kernel.position,
                     radius: kernel.radius,
-                    color: hsv(kernel.hue, 0.72, 1.0),
+                    color: hsv(kernel.hue, 0.94, 1.0),
                 })
                 .collect(),
             eye: camera_eye(turn),
             merge,
             symmetry,
             turn,
+            body: self.girth,
         }
     }
 
@@ -218,16 +244,17 @@ impl AccreteSim {
         let seed = self.seed;
         let vigor = vigor_of(id, seed);
         let dir = hang_dir(id, seed, self.hang, id);
-        let radius = root_radius(vigor);
+        let radius = root_radius(vigor, self.girth);
+        let home = resting_home(seed, self.girth);
         self.kernels.push(Kernel {
             id,
             parent: id,
-            position: contain(home_point(seed).add(dir.scale(0.18 + vigor * 0.08))),
+            position: contain(home.add(dir.scale(self.girth * (0.02 + vigor * 0.03))), radius),
             velocity: Vec3::default(),
             radius,
             hue: initial_hue(usize_from_u32(id)),
             vigor,
-            age: 0.4,
+            age: 0.5,
             keep: true,
         });
     }
@@ -240,14 +267,23 @@ impl AccreteSim {
         let (parent, position) = if let Some(index) = host {
             let host = &self.kernels[index];
             let dir = hang_dir(id, seed, self.hang, host.id);
-            let radius = 0.042;
-            let position = contain(host.position.add(dir.scale(host.radius + radius * 0.4)));
+            let radius = (host.radius * 0.05).max(0.008);
+            let position = contain(host.position.add(dir.scale(host.radius * 0.55)), radius);
             (host.id, position)
         } else {
             let dir = hang_dir(id, seed, self.hang, id);
-            (id, contain(home_point(seed).add(dir.scale(0.2))))
+            let radius = root_radius(vigor, self.girth);
+            let home = resting_home(seed, self.girth);
+            (id, contain(home.add(dir.scale(self.girth * 0.04)), radius))
         };
-        let radius = if parent == id { root_radius(vigor) } else { 0.042 };
+        let radius = if parent == id {
+            root_radius(vigor, self.girth)
+        } else {
+            self.kernels
+                .iter()
+                .find(|kernel| kernel.id == parent)
+                .map_or(0.02, |kernel| (kernel.radius * 0.05).max(0.008))
+        };
         self.kernels.push(Kernel {
             id,
             parent,
@@ -284,16 +320,26 @@ impl AccreteSim {
         self.surge = (self.surge * (-dt / 0.42).exp()).max(hit);
         let mid = positive(frame.bands.mid);
         self.hang += dt * motion * mid * 1.45;
-        self.merge = 0.03;
-        let high = high_energy(frame);
-        let reach = (0.07 + high * 0.58).min(0.85);
+        self.breathe(frame, dt);
+        let reach = (0.1 + high_energy(frame) * 0.85).clamp(0.0, 1.0);
         let wanted = colony(frame, self.surge, self.budget);
         self.birth(wanted, bass + sub + self.surge);
         mark(&mut self.kernels, wanted);
         self.advance(frame, motion, dt, reach);
         self.kinship(reach);
-        self.kernels.retain(|kernel| kernel.keep || kernel.radius > 0.03);
+        self.kernels.retain(|kernel| kernel.keep || kernel.radius > 0.02);
         reparent(&mut self.kernels);
+    }
+
+    fn breathe(&mut self, frame: &FeatureFrame, dt: f32) {
+        let flux = onset_pace(frame);
+        let follow = 1.0 - (-dt / 0.45).exp();
+        self.pace += (flux - self.pace) * follow;
+        let drive = music_drive(frame.loudness, self.pace);
+        let goal = world_radius(screen_fraction(self.size, drive));
+        let ease = 1.0 - (-dt / 0.7).exp();
+        self.girth += (goal - self.girth) * ease;
+        self.merge = (self.girth * 0.07).clamp(0.012, 0.1);
     }
 
     fn birth(&mut self, wanted: usize, drive: f32) {
@@ -314,12 +360,13 @@ impl AccreteSim {
         let speed = (0.22 + swell * 0.45 + self.surge * 0.8) * motion;
         let permutation = self.seed;
         let aim = Aim {
-            home: home_point(permutation),
+            home: resting_home(permutation, self.girth),
             hang: self.hang,
             permutation,
             reach,
             surge: self.surge,
             motion,
+            body: self.girth,
         };
         let pulse = self.pulse;
         let drift = dt * self.color * (0.04 + positive(frame.centroid) * 0.08);
@@ -328,11 +375,11 @@ impl AccreteSim {
         for (index, kernel) in self.kernels.iter_mut().enumerate() {
             let parent = host_of(&hosts, kernel.parent);
             let share = pulse_share(kernel.id, permutation, pulse);
-            let goal = radius_goal(kernel, parent.radius, swell);
-            let ease = 1.0 - (-dt / if kernel.keep { 0.5 } else { 0.28 }).exp();
-            let floor = if kernel.keep { 0.035 } else { 0.02 };
-            kernel.radius =
-                (kernel.radius + (goal - kernel.radius) * ease).clamp(floor, MAX_RADIUS);
+            let child = kernel.parent != kernel.id;
+            let goal = radius_goal(kernel, parent.radius, swell, aim.body);
+            let next = eased_radius(kernel.radius, goal, dt, kernel.age, parent.radius, child);
+            let floor = if kernel.keep { 0.01 } else { 0.008 };
+            kernel.radius = next.clamp(floor, world_radius(MAX_SCREEN));
             kernel.age += dt;
             let flow_scale = if kernel.parent == kernel.id { 0.55 } else { 0.22 };
             let mut velocity = kernel.velocity.scale((-dt / 0.45).exp());
@@ -342,7 +389,7 @@ impl AccreteSim {
             let push = pushes.get(index).copied().unwrap_or_default();
             velocity = velocity.add(accel.add(push).scale(dt));
             kernel.velocity = velocity;
-            kernel.position = contain(kernel.position.add(velocity.scale(dt)));
+            kernel.position = contain(kernel.position.add(velocity.scale(dt)), kernel.radius);
             if drift > 0.0 && kernel.keep {
                 kernel.hue = (kernel.hue + drift).rem_euclid(1.0);
             }
@@ -362,7 +409,8 @@ impl AccreteSim {
             };
             let dist = kernel.position.sub(parent.position).length();
             let share = pulse_share(kernel.id, seed, pulse);
-            let escape = parent.radius + kernel.radius + reach * 0.5 + 0.05;
+            let rest = parent.radius * (0.78 + reach * (0.1 + 0.7 * share));
+            let escape = rest + kernel.radius * 0.85 + parent.radius * 0.12;
             let eager = share > 0.62 || kernel.vigor > 0.72;
             if dist > escape && eager {
                 kernel.parent = kernel.id;
@@ -431,28 +479,35 @@ struct Aim {
     reach: f32,
     surge: f32,
     motion: f32,
+    /// World radius the main bodies are easing toward.
+    body: f32,
 }
 
 fn steer(kernel: &Kernel, parent: Host, aim: Aim, share: f32) -> Vec3 {
     if kernel.parent == kernel.id {
         let dir = hang_dir(kernel.id, aim.permutation, aim.hang * 0.4, kernel.id);
-        let spread = 0.1 + aim.reach * 0.42;
-        let rest = aim.home.add(dir.scale(spread));
+        let spread = aim.body * (0.035 + aim.reach * 0.34);
+        let pulse_out = aim.surge * share * share * aim.body * 0.45;
+        let rest = aim.home.add(dir.scale(spread + pulse_out));
         let mut accel = rest.sub(kernel.position).scale(1.6);
         if !kernel.keep {
             accel = accel.add(aim.home.sub(kernel.position).scale(1.8));
         }
-        let kick = aim.surge * share * share * 0.28 * aim.motion;
+        let kick = aim.surge * share * share * aim.motion * aim.body * 0.8;
         return accel.add(dir.scale(kick));
     }
     let preferred = hang_dir(kernel.id, aim.permutation, aim.hang, parent.id);
-    let leash = parent.radius * 0.12 + kernel.radius * 0.22 + aim.reach * (0.12 + 0.85 * share);
-    let target = parent.position.add(preferred.scale(parent.radius * 0.45 + leash));
-    let mut accel = target.sub(kernel.position).scale(2.6);
+    let opening = emerge(kernel.age);
+    let leash = parent.radius * aim.reach * (0.1 + 0.7 * share);
+    let pulse_out = aim.surge * share * share * opening * aim.body * 0.7;
+    let held = parent.position.add(preferred.scale(parent.radius * 0.58));
+    let loose = parent.position.add(preferred.scale(parent.radius * 0.78 + leash + pulse_out));
+    let target = held.add(loose.sub(held).scale(opening));
+    let mut accel = target.sub(kernel.position).scale(2.4);
     if !kernel.keep {
         accel = accel.add(parent.position.sub(kernel.position).scale(2.8));
     }
-    let kick = aim.surge * share * share * 3.2 * aim.motion;
+    let kick = aim.surge * share * share * aim.motion * opening * opening * aim.body * 4.0;
     accel.add(preferred.scale(kick))
 }
 
@@ -483,15 +538,20 @@ fn repel(kernels: &[Kernel], reach: f32) -> Vec<Vec3> {
             if dist >= limit {
                 continue;
             }
-            let push = delta.scale(((limit - dist).min(0.22)) / dist * 4.5);
+            let slack = ((a.radius + b.radius) * 0.4).max(0.02);
+            let push = delta.scale(((limit - dist).min(slack)) / dist * 3.2);
             pushes[left] = pushes[left].add(push);
             pushes[right] = pushes[right].sub(push);
         }
     }
+    let mut cap = 0.5_f32;
+    for kernel in kernels {
+        cap = cap.max(kernel.radius * 4.0);
+    }
     for push in &mut pushes {
         let length = push.length();
-        if length > 1.5 {
-            *push = push.scale(1.5 / length);
+        if length > cap {
+            *push = push.scale(cap / length);
         }
     }
     pushes
@@ -555,20 +615,92 @@ fn colony(frame: &FeatureFrame, surge: f32, budget: usize) -> usize {
     (2 + extra).min(budget)
 }
 
-fn root_radius(vigor: f32) -> f32 {
-    (0.1 + vigor * 0.07).clamp(0.06, 0.28)
+fn root_radius(vigor: f32, body: f32) -> f32 {
+    let span = world_radius(MIN_SCREEN);
+    let limit = world_radius(MAX_SCREEN);
+    (body * (0.9 + vigor * 0.1)).clamp(span, limit)
 }
 
-fn radius_goal(kernel: &Kernel, parent_radius: f32, swell: f32) -> f32 {
+fn radius_goal(kernel: &Kernel, parent_radius: f32, swell: f32, body: f32) -> f32 {
     if !kernel.keep {
-        return 0.02;
+        return (body * 0.03).max(0.01);
     }
+    let breath = 1.0 + swell.clamp(0.0, 1.4) * 0.07;
     if kernel.parent == kernel.id {
-        let base = 0.1 + kernel.vigor * 0.07;
-        return (base * (0.82 + swell)).clamp(0.06, 0.28);
+        return root_radius(kernel.vigor, body * breath);
     }
-    let base = parent_radius * (0.26 + kernel.vigor * 0.28);
-    (base * (0.85 + swell * 0.35)).clamp(0.04, (parent_radius * 0.72).max(0.05))
+    let portion = 0.18 + kernel.vigor * 0.28;
+    let goal = parent_radius * portion * breath;
+    goal.clamp((parent_radius * 0.05).max(0.01), parent_radius * 0.55)
+}
+
+/// Grows toward `goal` slowly enough that a new glob blisters out of its parent.
+fn eased_radius(
+    current: f32,
+    goal: f32,
+    dt: f32,
+    age: f32,
+    parent_radius: f32,
+    child: bool,
+) -> f32 {
+    let tau = if goal < current {
+        0.34
+    } else if age < 1.0 {
+        1.05
+    } else {
+        0.62
+    };
+    let ease = 1.0 - (-dt / tau).exp();
+    let mut next = current + (goal - current) * ease;
+    if next > current {
+        let rate = if child { 1.15 } else { 0.85 };
+        next = next.min(current + dt * goal.max(current) * rate);
+        if child {
+            let cap = parent_radius * (0.045 + emerge(age) * 0.6);
+            next = next.min(cap.max(current));
+        }
+    }
+    next
+}
+
+fn emerge(age: f32) -> f32 {
+    let t = (age / 1.05).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn screen_fraction(size: f32, drive: f32) -> f32 {
+    let size = if size.is_finite() { size.clamp(0.0, 2.0) } else { 1.0 };
+    let center = MIN_SCREEN + (MAX_SCREEN - MIN_SCREEN) * (size * 0.5);
+    let shifted = center + (drive.clamp(0.0, 1.0) - 0.2) * 0.34;
+    shifted.clamp(MIN_SCREEN, MAX_SCREEN)
+}
+
+fn world_radius(fraction: f32) -> f32 {
+    CAMERA_DISTANCE * (fraction * FOV_Y * 0.5).tan()
+}
+
+fn silence_girth() -> f32 {
+    world_radius(screen_fraction(1.0, 0.0))
+}
+
+fn music_drive(loudness: f32, pace: f32) -> f32 {
+    let volume = positive(loudness) / (positive(loudness) + NOMINAL_LOUDNESS);
+    let speed = positive(pace) / (positive(pace) + 0.35);
+    (volume * speed).clamp(0.0, 1.0)
+}
+
+fn onset_pace(frame: &FeatureFrame) -> f32 {
+    let onset = &frame.onset;
+    positive(onset.sub)
+        + positive(onset.bass)
+        + positive(onset.low_mid)
+        + positive(onset.mid)
+        + positive(onset.high_mid)
+        + positive(onset.air)
+}
+
+fn resting_home(seed: u32, body: f32) -> Vec3 {
+    home_point(seed).scale((body / 0.55).clamp(0.4, 1.5))
 }
 
 fn vigor_of(id: u32, seed: u32) -> f32 {
@@ -606,8 +738,8 @@ fn initial_hue(index: usize) -> f32 {
     (f32_usize(index) * 0.17).rem_euclid(1.0)
 }
 
-fn contain(position: Vec3) -> Vec3 {
-    let limit = MAX_EXTENT - MAX_RADIUS;
+fn contain(position: Vec3, radius: f32) -> Vec3 {
+    let limit = (MAX_EXTENT - radius).max(0.02);
     let length = position.length();
     if length > limit { position.scale(limit / length) } else { position }
 }
@@ -1025,24 +1157,26 @@ mod tests {
     #[test]
     fn a_bass_pulse_moves_some_limbs_farther_than_others() {
         let look = Look::default();
-        let mut sim = run(&FeatureFrame::default(), look, 30);
+        let steady = FeatureFrame {
+            bands: Bands { bass: 0.55, sub: 0.35, ..Bands::default() },
+            loudness: 0.08,
+            ..FeatureFrame::default()
+        };
+        let mut sim = run(&bass(), look, 80);
+        for _ in 0..30 {
+            sim.step(&steady, look, 1.0 / 60.0);
+        }
         let before: Vec<(u32, Vec3)> =
             sim.kernels.iter().map(|kernel| (kernel.id, kernel.position)).collect();
         let hit = FeatureFrame {
-            bands: Bands { bass: 0.35, sub: 0.2, ..Bands::default() },
-            onset: Bands { bass: 0.85, sub: 0.4, ..Bands::default() },
+            bands: steady.bands,
+            onset: Bands { bass: 0.9, sub: 0.45, ..Bands::default() },
+            loudness: steady.loudness,
             ..FeatureFrame::default()
         };
         sim.step(&hit, look, 1.0 / 60.0);
-        for _ in 0..24 {
-            sim.step(
-                &FeatureFrame {
-                    bands: Bands { bass: 0.35, sub: 0.2, ..Bands::default() },
-                    ..FeatureFrame::default()
-                },
-                look,
-                1.0 / 60.0,
-            );
+        for _ in 0..28 {
+            sim.step(&steady, look, 1.0 / 60.0);
         }
         let mut travels = Vec::new();
         for (id, start) in &before {
@@ -1154,5 +1288,126 @@ mod tests {
         sim.step(&FeatureFrame::default(), frozen, 1.0 / 60.0);
         assert_eq!(sim.kernels.len(), 1);
         assert!(kept.sub(sim.kernels[0].position).length() < 1.0e-5);
+    }
+
+    fn max_root(sim: &AccreteSim) -> f32 {
+        let mut span = 0.0_f32;
+        for kernel in &sim.kernels {
+            if kernel.parent == kernel.id {
+                span = span.max(kernel.radius);
+            }
+        }
+        span
+    }
+
+    fn child_portion(sim: &AccreteSim) -> f32 {
+        let mut portion = 0.0_f32;
+        let mut count = 0.0_f32;
+        for kernel in &sim.kernels {
+            if kernel.parent == kernel.id {
+                continue;
+            }
+            let mut parent_radius = 0.0_f32;
+            for host in &sim.kernels {
+                if host.id == kernel.parent {
+                    parent_radius = host.radius;
+                }
+            }
+            if parent_radius > 1.0e-3 {
+                portion += kernel.radius / parent_radius;
+                count += 1.0;
+            }
+        }
+        if count == 0.0 { 0.0 } else { portion / count }
+    }
+
+    #[test]
+    fn size_slider_scales_the_body_and_the_children() {
+        let low = run(&FeatureFrame::default(), Look { size: 0.0, ..Look::default() }, 200);
+        let high = run(&FeatureFrame::default(), Look { size: 2.0, ..Look::default() }, 200);
+        let low_root = max_root(&low);
+        let high_root = max_root(&high);
+        assert!(high_root > low_root * 3.0, "high {high_root} low {low_root}");
+        assert!(low_root <= super::world_radius(0.10) * 1.08, "{low_root}");
+        assert!(high_root <= super::world_radius(0.75) + 1.0e-3, "{high_root}");
+        let low_portion = child_portion(&low);
+        let high_portion = child_portion(&high);
+        assert!(low_portion > 0.08 && low_portion < 0.7, "{low_portion}");
+        assert!(high_portion > 0.08 && high_portion < 0.7, "{high_portion}");
+        assert!((low_portion - high_portion).abs() < 0.15, "{low_portion} {high_portion}");
+    }
+
+    #[test]
+    fn loud_and_fast_grows_more_than_either_alone() {
+        let look = Look::default();
+        let loud = FeatureFrame {
+            bands: Bands { bass: 0.4, sub: 0.2, ..Bands::default() },
+            loudness: 0.22,
+            ..FeatureFrame::default()
+        };
+        let fast = FeatureFrame {
+            onset: Bands { bass: 0.8, mid: 0.6, air: 0.4, ..Bands::default() },
+            loudness: 0.003,
+            ..FeatureFrame::default()
+        };
+        let both = FeatureFrame {
+            bands: loud.bands,
+            onset: fast.onset,
+            loudness: loud.loudness,
+            ..FeatureFrame::default()
+        };
+        let loud_root = max_root(&run(&loud, look, 160));
+        let fast_root = max_root(&run(&fast, look, 160));
+        let both_root = max_root(&run(&both, look, 160));
+        assert!(both_root > loud_root + 0.04, "both {both_root} loud {loud_root}");
+        assert!(both_root > fast_root + 0.04, "both {both_root} fast {fast_root}");
+        assert!(both_root <= super::world_radius(0.75) + 1.0e-3, "{both_root}");
+    }
+
+    #[test]
+    fn a_new_glob_grows_out_of_the_surface() {
+        let look = Look::default();
+        let mut sim = run(&FeatureFrame::default(), look, 40);
+        let before = sim.kernels.len();
+        for _ in 0..6 {
+            sim.step(&bass(), look, 1.0 / 60.0);
+        }
+        assert!(sim.kernels.len() > before, "{}", sim.kernels.len());
+        let parent_radius = max_root(&sim);
+        let mut saw_young = false;
+        for kernel in &sim.kernels {
+            if kernel.age >= 0.12 || kernel.parent == kernel.id {
+                continue;
+            }
+            saw_young = true;
+            assert!(
+                kernel.radius < parent_radius * 0.14,
+                "popped {} parent {parent_radius}",
+                kernel.radius
+            );
+            let mut parent_at = Vec3::default();
+            for host in &sim.kernels {
+                if host.id == kernel.parent {
+                    parent_at = host.position;
+                }
+            }
+            let dist = kernel.position.sub(parent_at).length();
+            assert!(dist < parent_radius * 1.15, "flew {dist} parent {parent_radius}");
+        }
+        assert!(saw_young);
+        for _ in 0..90 {
+            sim.step(&bass(), look, 1.0 / 60.0);
+        }
+        let parent_radius = max_root(&sim);
+        let mut matured = false;
+        for kernel in &sim.kernels {
+            if kernel.parent != kernel.id
+                && kernel.age > 1.0
+                && kernel.radius > parent_radius * 0.12
+            {
+                matured = true;
+            }
+        }
+        assert!(matured, "children never grew");
     }
 }

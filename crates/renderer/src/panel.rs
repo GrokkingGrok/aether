@@ -216,6 +216,8 @@ fn look_rows(ui: &mut egui::Ui, settings: &mut Settings) {
     slider(ui, &mut settings.color, 0.0..=1.0, "Color");
     ui.label("String: hue. Nebula: speed. Ferrofluid: palette. Accrete: drift.");
     slider(ui, &mut settings.motion, 0.0..=2.0, "Motion");
+    slider(ui, &mut settings.size, 0.0..=2.0, "Size");
+    ui.label("Accrete: average body size. String, nebula, and ferrofluid ignore it.");
     ui.checkbox(&mut settings.symmetry, "Mirror");
     seed_row(ui, settings);
 }

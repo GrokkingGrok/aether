@@ -287,6 +287,7 @@ fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook, Accr
         motion: settings.motion,
         symmetry: settings.symmetry,
         seed: nebula_seed(settings.nebula_seed),
+        size: settings.size,
     };
     (string, nebula, ferro, accrete)
 }

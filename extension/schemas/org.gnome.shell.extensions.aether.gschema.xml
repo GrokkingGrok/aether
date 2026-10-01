@@ -31,7 +31,7 @@
       </choices>
       <default>'string'</default>
       <summary>Effect</summary>
-      <description>Picture to draw. string is the quantum string. nebula is the gas. ferro is ferrofluid on the screen edges, pulled by a hidden center. accrete is a colony of bodies. Bass and sub bud globs. Mids turn them. Highs set their reach.</description>
+      <description>Picture to draw. string is the quantum string. nebula is the gas. ferro is ferrofluid on the screen edges, pulled by a hidden center. accrete is a colony of bodies. Bass and sub bud globs. Mids turn them. Highs set their reach. Size is the average body.</description>
     </key>
     <key name="sensitivity" type="d">
       <range min="0.25" max="4"/>
@@ -86,6 +86,12 @@
       <default>1</default>
       <summary>Motion</summary>
       <description>Scales idle drift, the camera, the ferrofluid pull, and accrete's flow. 0 holds the picture still.</description>
+    </key>
+    <key name="size" type="d">
+      <range min="0" max="2"/>
+      <default>1</default>
+      <summary>Size</summary>
+      <description>Accrete: target average size of a main body. 0 is 10% of the screen height, 1 is the middle, and 2 is 75%. Loudness times the pace of the music moves the body around that average. Smaller globs stay in proportion. The string, the nebula, and the ferrofluid ignore this.</description>
     </key>
     <key name="symmetry" type="b">
       <default>false</default>

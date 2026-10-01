@@ -98,7 +98,7 @@ impl AccretePass {
         }
         let uniform = BodyUniform {
             inv_view_proj,
-            eye_time: [body.eye.x, body.eye.y, body.eye.z, body.turn],
+            eye_time: [body.eye.x, body.eye.y, body.eye.z, body.body],
             shape: [
                 body.merge,
                 if body.symmetry { 1.0 } else { 0.0 },

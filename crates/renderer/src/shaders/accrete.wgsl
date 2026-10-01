@@ -7,6 +7,7 @@
 
 struct Uniforms {
     inv_view_proj: mat4x4<f32>,
+    // xyz is the eye. w is the main-body radius, used to scale crease shading.
     eye_time: vec4<f32>,
     // merge, mirror (1 folds x), tonemap, kernel count
     shape: vec4<f32>,
@@ -110,20 +111,22 @@ fn shade(p: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let n = normal_at(p);
     let view = normalize(-dir);
     let light = normalize(u.light_dir.xyz);
-    let wrap = clamp((dot(n, light) + 0.55) / 1.55, 0.0, 1.0);
-    let fres = pow(clamp(1.0 - dot(n, view), 0.0, 1.0), 3.0);
+    let ndotl = dot(n, light);
+    let wrap = clamp((ndotl + 0.2) / 1.2, 0.0, 1.0);
+    let fres = pow(clamp(1.0 - dot(n, view), 0.0, 1.0), 2.4);
     let halfway = normalize(light + view);
-    let spec = pow(clamp(dot(n, halfway), 0.0, 1.0), 56.0);
+    let spec = pow(clamp(dot(n, halfway), 0.0, 1.0), 42.0);
     let albedo = surface_color(p);
-    let cavity = clamp(field(p + n * 0.09) / 0.09, 0.0, 1.0);
-    let thick = clamp(-field(p - n * 0.14) / 0.14, 0.0, 1.0);
-    let deep = albedo * vec3<f32>(0.35, 0.55, 0.7);
-    var body = albedo * (0.07 + wrap * 0.9) * (0.45 + 0.55 * cavity);
-    body = body + deep * thick * 0.4;
-    let reflected = reflect(-view, n);
-    let sky = mix(vec3<f32>(0.02, 0.03, 0.05), vec3<f32>(0.45, 0.55, 0.62), clamp(reflected.y * 0.5 + 0.5, 0.0, 1.0));
-    let rim = albedo * fres * 0.4 + sky * fres * 0.45;
-    let shine = vec3<f32>(spec) * 0.55 + albedo * spec * 0.25;
+    let scale = clamp(u.eye_time.w, 0.12, 1.4);
+    let crease = max(0.02, 0.13 * scale);
+    let cavity = clamp(field(p + n * crease) / crease, 0.0, 1.0);
+    let thick_d = max(0.025, 0.18 * scale);
+    let thick = clamp(-field(p - n * thick_d) / thick_d, 0.0, 1.0);
+    var body = albedo * (0.2 + wrap * 0.82) * (0.58 + 0.42 * cavity);
+    let shadow = albedo * vec3<f32>(0.42, 0.18, 0.22);
+    body = body + shadow * thick * (1.0 - wrap) * 0.45;
+    let rim = albedo * fres * 0.7;
+    let shine = albedo * spec * 0.85 + vec3<f32>(spec * 0.15);
     return body + rim + shine;
 }
 
@@ -145,7 +148,7 @@ fn fs(input: VertOut) -> @location(0) vec4<f32> {
     let far = unproject(vec3<f32>(ndc_xy, 1.0));
     let dir = normalize(far - near);
     let eye = u.eye_time.xyz;
-    let radius = 1.25;
+    let radius = 2.15;
     let toward = dot(eye, dir);
     let disc = toward * toward - (dot(eye, eye) - radius * radius);
     if (disc < 0.0) {

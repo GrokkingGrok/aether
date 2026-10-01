@@ -158,6 +158,12 @@ pub struct Settings {
     /// `0` holds the picture still.
     #[serde(default = "default_amount")]
     pub motion: f32,
+    /// On accrete, the target average size of a main body. `0` is 10% of the
+    /// screen height, `1` is the middle, and `2` is 75%. Loudness times the
+    /// pace of the onsets moves the body around that average. The string, the
+    /// nebula, and the ferrofluid ignore this.
+    #[serde(default = "default_amount")]
+    pub size: f32,
     /// Folds the nebula and accrete across the middle. The string and the ferrofluid ignore this.
     #[serde(default)]
     pub symmetry: bool,
@@ -185,6 +191,7 @@ impl Default for Settings {
             particles: default_amount(),
             color: default_hue(),
             motion: default_amount(),
+            size: default_amount(),
             symmetry: false,
             nebula_seed: default_seed(),
             panel_open: default_panel_open(),
@@ -196,7 +203,7 @@ impl Settings {
     /// Clamps the numeric knobs to the ranges the schema and the panel share.
     ///
     /// Sensitivity is `0.25..=4`, dynamics `0.35..=1.4`, release `0.1..=0.5`,
-    /// each emphasis weight `0..=2`, glow, particles, and motion `0..=2`,
+    /// each emphasis weight `0..=2`, glow, particles, motion, and size `0..=2`,
     /// color `0..=1`, and the nebula seed `0..=9999`. A non-finite number
     /// becomes the default.
     #[must_use]
@@ -217,6 +224,7 @@ impl Settings {
             particles: finite_in(self.particles, 0.0, 2.0, default_amount()),
             color: finite_in(self.color, 0.0, 1.0, default_hue()),
             motion: finite_in(self.motion, 0.0, 2.0, default_amount()),
+            size: finite_in(self.size, 0.0, 2.0, default_amount()),
             symmetry: self.symmetry,
             nebula_seed: self.nebula_seed.clamp(0, 9_999),
             panel_open: self.panel_open,
@@ -354,6 +362,7 @@ mod tests {
             particles: 1.0,
             color: 0.0,
             motion: 1.0,
+            size: 1.0,
             symmetry: false,
             nebula_seed: 1,
             panel_open: true,
@@ -426,6 +435,7 @@ mod tests {
             particles: -0.5,
             color: -1.0,
             motion: f32::NAN,
+            size: 9.0,
             nebula_seed: 20_000,
             ..Settings::default()
         };
@@ -439,6 +449,7 @@ mod tests {
         assert!((clean.particles - 0.0).abs() < f32::EPSILON);
         assert!((clean.color - 0.0).abs() < f32::EPSILON);
         assert!((clean.motion - 1.0).abs() < f32::EPSILON);
+        assert!((clean.size - 2.0).abs() < f32::EPSILON);
         assert_eq!(clean.nebula_seed, 9_999);
         let low = Settings { nebula_seed: -4, ..Settings::default() }.sanitized();
         assert_eq!(low.nebula_seed, 0);

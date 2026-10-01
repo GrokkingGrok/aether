@@ -60,6 +60,7 @@ const settings = {
             particles: 0.25,
             color: 0.4,
             motion: 1.1,
+            size: 0.8,
         };
         return values[key];
     },
@@ -84,6 +85,7 @@ assertEqual(snapshot.glow, 1.5, 'glow');
 assertEqual(snapshot.particles, 0.25, 'particles');
 assertEqual(snapshot.color, 0.4, 'color');
 assertEqual(snapshot.motion, 1.1, 'motion');
+assertEqual(snapshot.size, 0.8, 'size');
 assertEqual(snapshot.symmetry, true, 'symmetry');
 assertEqual(snapshot.nebula_seed, 42, 'seed');
 assertEqual(snapshot.panel_open, true, 'panel');
@@ -116,6 +118,7 @@ applySettings(target, {
     particles: -1,
     color: Number.NaN,
     motion: 3,
+    size: 9,
     symmetry: true,
     nebula_seed: 50000,
     panel_open: false,
@@ -133,6 +136,7 @@ assertEqual(written.glow, 2, 'glow clamp');
 assertEqual(written.particles, 0, 'particles clamp');
 assertEqual(written.color, 0, 'color fallback');
 assertEqual(written.motion, 2, 'motion clamp');
+assertEqual(written.size, 2, 'size clamp');
 assertEqual(written.symmetry, true, 'symmetry on');
 assertEqual(written['nebula-seed'], 9999, 'seed clamp');
 assertEqual(written['panel-open'], false, 'panel closed');

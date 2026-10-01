@@ -52,7 +52,8 @@ export default class AetherPreferences extends ExtensionPreferences {
             title: _('Look'),
             description: _(
                 'Glow is shared. Particles: amount, ceiling, fluid, or limit. '
-                + 'Color: hue, speed, palette, or drift.',
+                + 'Color: hue, speed, palette, or drift. '
+                + 'Size sets the accrete average.',
             ),
         });
         page.add(look);
@@ -60,6 +61,7 @@ export default class AetherPreferences extends ExtensionPreferences {
         look.add(spinRow(settings, 'particles', _('Particles'), 0, 2, 0.05));
         look.add(spinRow(settings, 'color', _('Color'), 0, 1, 0.01));
         look.add(spinRow(settings, 'motion', _('Motion'), 0, 2, 0.05));
+        look.add(spinRow(settings, 'size', _('Size'), 0, 2, 0.05));
         look.add(switchRow(
             settings,
             'symmetry',

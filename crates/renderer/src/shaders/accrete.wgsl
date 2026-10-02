@@ -122,7 +122,9 @@ fn shade(p: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let cavity = clamp(field(p + n * crease) / crease, 0.0, 1.0);
     let thick_d = max(0.025, 0.18 * scale);
     let thick = clamp(-field(p - n * thick_d) / thick_d, 0.0, 1.0);
-    var body = albedo * (0.2 + wrap * 0.82) * (0.58 + 0.42 * cavity);
+    var body = albedo * (0.16 + wrap * 0.9) * (0.42 + 0.58 * cavity);
+    let crest = albedo * cavity * 0.25;
+    body = body + crest;
     let shadow = albedo * vec3<f32>(0.42, 0.18, 0.22);
     body = body + shadow * thick * (1.0 - wrap) * 0.45;
     let rim = albedo * fres * 0.7;

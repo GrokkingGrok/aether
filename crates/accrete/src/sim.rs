@@ -8,9 +8,10 @@
 //! when they overlap and can separate again. Mids turn the way globs hang.
 //! Highs set how far they may travel. The Size slider is the average main
 //! body, and loudness times the pace of the onsets moves it between 10% and
-//! 75% of the screen height. Smaller globs stay a fraction of their parent
-//! and grow out through the surface. Touching limbs mix hue. The Color
-//! slider drifts hue, and `0` holds each limb's own color.
+//! 75% of the screen height. Smaller globs are blisters on a parent. Their
+//! radius and how far they stand off the skin follow the music, so the
+//! surface boils, and a new glob still starts on that skin. Touching limbs
+//! mix hue. The Color slider drifts hue, and `0` holds each limb's own color.
 
 use aether_analysis::{FeatureFrame, NOMINAL_LOUDNESS};
 
@@ -52,10 +53,11 @@ pub struct Limb {
 /// `particles` is the limb limit. Bass and sub fill it. `0` clears the body.
 /// A lower limit resorbs the extra limbs while motion is running, and drops
 /// them at once when motion is `0`. `color` is hue drift, and `0` holds each
-/// limb's color. `motion` scales the flow and the camera. `0` freezes
-/// positions, radii, births, hues, and the body size. `size` is the average
-/// main body. `symmetry` folds the surface in the march. `seed` changes the
-/// resting arrangement.
+/// limb's color. `motion` scales the flow, the boil, and the camera. `0`
+/// freezes positions, radii, births, hues, the boil, and the body size.
+/// `size` is the average main body. `high` opens how far globs may travel.
+/// `symmetry` folds the surface in the march. `seed` changes the resting
+/// arrangement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     /// Limb limit. `1` is 24 kernels, capped at 48. `0` clears the body.
@@ -68,6 +70,9 @@ pub struct Look {
     /// Average main-body size. `0` is 10% of the screen height, `1` is the
     /// middle, and `2` is 75%. Loudness times pace moves the body around it.
     pub size: f32,
+    /// High-emphasis weight, `0..=2`. It opens how far globs travel, and
+    /// treble adds more. `0` keeps them against the body.
+    pub high: f32,
     /// Folds the surface across x in the march.
     pub symmetry: bool,
     /// Curl permutation. Changing it does not move the kernels by itself.
@@ -76,7 +81,15 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { particles: 1.0, color: 0.0, motion: 1.0, size: 1.0, symmetry: false, seed: 1 }
+        Self {
+            particles: 1.0,
+            color: 0.0,
+            motion: 1.0,
+            size: 1.0,
+            high: 1.0,
+            symmetry: false,
+            seed: 1,
+        }
     }
 }
 
@@ -109,6 +122,8 @@ struct Kernel {
     /// Stable share of a pulse. High values break away more easily.
     vigor: f32,
     age: f32,
+    /// Boil phase, in radians. Children swell and settle on this clock.
+    phase: f32,
     /// False while this kernel is being resorbed.
     keep: bool,
 }
@@ -137,6 +152,8 @@ pub struct AccreteSim {
     pace: f32,
     /// Size slider, `0..=2`.
     size: f32,
+    /// High-emphasis weight, `0..=2`.
+    high: f32,
 }
 
 impl Default for AccreteSim {
@@ -167,6 +184,7 @@ impl AccreteSim {
             girth: silence_girth(),
             pace: 0.0,
             size: 1.0,
+            high: 1.0,
         };
         sim.sprout_root();
         sim
@@ -179,6 +197,7 @@ impl AccreteSim {
         self.seed = look.seed;
         self.symmetry = look.symmetry;
         self.size = if look.size.is_finite() { look.size.clamp(0.0, 2.0) } else { 1.0 };
+        self.high = if look.high.is_finite() { look.high.clamp(0.0, 2.0) } else { 1.0 };
         let motion = positive(look.motion);
         self.time += dt;
         self.turn += dt * motion;
@@ -255,6 +274,7 @@ impl AccreteSim {
             hue: initial_hue(usize_from_u32(id)),
             vigor,
             age: 0.5,
+            phase: boil_phase(id, seed),
             keep: true,
         });
     }
@@ -293,6 +313,7 @@ impl AccreteSim {
             hue: initial_hue(usize_from_u32(id)),
             vigor,
             age: 0.0,
+            phase: boil_phase(id, seed),
             keep: true,
         });
     }
@@ -300,7 +321,7 @@ impl AccreteSim {
     fn host_index(&self, id: u32) -> Option<usize> {
         let mut hosts = Vec::new();
         for (index, kernel) in self.kernels.iter().enumerate() {
-            if kernel.keep && kernel.radius > 0.055 {
+            if kernel.keep && kernel.parent == kernel.id && kernel.radius > 0.08 {
                 hosts.push(index);
             }
         }
@@ -321,7 +342,7 @@ impl AccreteSim {
         let mid = positive(frame.bands.mid);
         self.hang += dt * motion * mid * 1.45;
         self.breathe(frame, dt);
-        let reach = (0.1 + high_energy(frame) * 0.85).clamp(0.0, 1.0);
+        let reach = reach_of(frame, self.high);
         let wanted = colony(frame, self.surge, self.budget);
         self.birth(wanted, bass + sub + self.surge);
         mark(&mut self.kernels, wanted);
@@ -337,9 +358,9 @@ impl AccreteSim {
         self.pace += (flux - self.pace) * follow;
         let drive = music_drive(frame.loudness, self.pace);
         let goal = world_radius(screen_fraction(self.size, drive));
-        let ease = 1.0 - (-dt / 0.7).exp();
+        let ease = 1.0 - (-dt / 0.28).exp();
         self.girth += (goal - self.girth) * ease;
-        self.merge = (self.girth * 0.07).clamp(0.012, 0.1);
+        self.merge = (self.girth * 0.028).clamp(0.01, 0.04);
     }
 
     fn birth(&mut self, wanted: usize, drive: f32) {
@@ -357,7 +378,8 @@ impl AccreteSim {
         let bass = positive(frame.bands.bass);
         let sub = positive(frame.bands.sub);
         let swell = bass * 0.7 + sub * 0.55 + self.surge * 0.35;
-        let speed = (0.22 + swell * 0.45 + self.surge * 0.8) * motion;
+        let amp = boil_amp(swell);
+        let speed = (0.45 + swell * 0.35 + amp * 0.5) * motion;
         let permutation = self.seed;
         let aim = Aim {
             home: resting_home(permutation, self.girth),
@@ -367,15 +389,20 @@ impl AccreteSim {
             surge: self.surge,
             motion,
             body: self.girth,
+            boil: amp,
         };
         let pulse = self.pulse;
-        let drift = dt * self.color * (0.04 + positive(frame.centroid) * 0.08);
+        let drift = dt * self.color * (0.12 + positive(frame.centroid) * 0.2);
         let hosts = hosts_of(&self.kernels);
         let pushes = repel(&self.kernels, reach);
         for (index, kernel) in self.kernels.iter_mut().enumerate() {
             let parent = host_of(&hosts, kernel.parent);
             let share = pulse_share(kernel.id, permutation, pulse);
             let child = kernel.parent != kernel.id;
+            if child {
+                let rate = motion * (1.6 + amp * 5.5 + reach * 2.2) * (0.55 + kernel.vigor * 0.9);
+                kernel.phase = (kernel.phase + dt * rate).rem_euclid(std::f32::consts::TAU);
+            }
             let goal = radius_goal(kernel, parent.radius, swell, aim.body);
             let next = eased_radius(kernel.radius, goal, dt, kernel.age, parent.radius, child);
             let floor = if kernel.keep { 0.01 } else { 0.008 };
@@ -409,8 +436,7 @@ impl AccreteSim {
             };
             let dist = kernel.position.sub(parent.position).length();
             let share = pulse_share(kernel.id, seed, pulse);
-            let rest = parent.radius * (0.78 + reach * (0.1 + 0.7 * share));
-            let escape = rest + kernel.radius * 0.85 + parent.radius * 0.12;
+            let escape = parent.radius * (1.15 + reach * 0.8) + kernel.radius;
             let eager = share > 0.62 || kernel.vigor > 0.72;
             if dist > escape && eager {
                 kernel.parent = kernel.id;
@@ -481,12 +507,14 @@ struct Aim {
     motion: f32,
     /// World radius the main bodies are easing toward.
     body: f32,
+    /// How hard the surface is boiling, from `0` to `1`.
+    boil: f32,
 }
 
 fn steer(kernel: &Kernel, parent: Host, aim: Aim, share: f32) -> Vec3 {
     if kernel.parent == kernel.id {
         let dir = hang_dir(kernel.id, aim.permutation, aim.hang * 0.4, kernel.id);
-        let spread = aim.body * (0.035 + aim.reach * 0.34);
+        let spread = aim.body * (0.05 + aim.reach * 0.28);
         let pulse_out = aim.surge * share * share * aim.body * 0.45;
         let rest = aim.home.add(dir.scale(spread + pulse_out));
         let mut accel = rest.sub(kernel.position).scale(1.6);
@@ -498,17 +526,20 @@ fn steer(kernel: &Kernel, parent: Host, aim: Aim, share: f32) -> Vec3 {
     }
     let preferred = hang_dir(kernel.id, aim.permutation, aim.hang, parent.id);
     let opening = emerge(kernel.age);
-    let leash = parent.radius * aim.reach * (0.1 + 0.7 * share);
-    let pulse_out = aim.surge * share * share * opening * aim.body * 0.7;
-    let held = parent.position.add(preferred.scale(parent.radius * 0.58));
-    let loose = parent.position.add(preferred.scale(parent.radius * 0.78 + leash + pulse_out));
-    let target = held.add(loose.sub(held).scale(opening));
-    let mut accel = target.sub(kernel.position).scale(2.4);
+    let wave = boil_wave(kernel.phase);
+    let lift = parent.radius * (0.02 + wave * (0.08 + aim.reach * 0.42) * (0.35 + 0.65 * aim.boil));
+    let shell = parent.radius * 0.9 + kernel.radius * 0.5 + lift;
+    let buried = parent.radius * 0.5;
+    let pulse_out = aim.surge * share * share * opening * aim.body * 0.55;
+    let dist = buried + (shell - buried) * opening + pulse_out;
+    let dir = rotate_y(preferred, kernel.phase * (0.12 + aim.reach * 0.08));
+    let target = parent.position.add(dir.scale(dist));
+    let mut accel = target.sub(kernel.position).scale(8.0);
     if !kernel.keep {
-        accel = accel.add(parent.position.sub(kernel.position).scale(2.8));
+        accel = accel.add(parent.position.sub(kernel.position).scale(3.2));
     }
-    let kick = aim.surge * share * share * aim.motion * opening * opening * aim.body * 4.0;
-    accel.add(preferred.scale(kick))
+    let kick = aim.surge * share * share * aim.motion * opening * opening * aim.body * 3.2;
+    accel.add(dir.scale(kick))
 }
 
 fn repel(kernels: &[Kernel], reach: f32) -> Vec<Vec3> {
@@ -603,16 +634,17 @@ fn colony(frame: &FeatureFrame, surge: f32, budget: usize) -> usize {
     if budget == 0 {
         return 0;
     }
-    let pulse = positive(frame.bands.bass) + positive(frame.bands.sub) * 0.9;
-    let hit = positive(frame.onset.bass) + positive(frame.onset.sub) * 0.9;
-    let drive = pulse * 0.9 + hit * 1.8 + surge;
-    let fill = (drive / (drive + 0.2)).clamp(0.0, 1.0);
     if budget == 1 {
         return 1;
     }
-    let room = budget.saturating_sub(2);
-    let extra = usize_from_f32((f32_usize(room) * fill).round());
-    (2 + extra).min(budget)
+    let pulse = positive(frame.bands.bass) + positive(frame.bands.sub) * 0.9;
+    let hit = positive(frame.onset.bass) + positive(frame.onset.sub) * 0.9;
+    let energy = pulse * 0.65 + hit * 1.1 + positive(surge) * 0.5;
+    let fill = (energy / (energy + 0.85)).clamp(0.0, 1.0);
+    // Two stay when the slider allows it. The rest of the ceiling fills with the low end.
+    let room = f32_usize(budget.saturating_sub(2));
+    let alive = 2.0 + (room * (0.04 + 0.96 * fill)).round();
+    usize_from_f32(alive).min(budget)
 }
 
 fn root_radius(vigor: f32, body: f32) -> f32 {
@@ -623,18 +655,20 @@ fn root_radius(vigor: f32, body: f32) -> f32 {
 
 fn radius_goal(kernel: &Kernel, parent_radius: f32, swell: f32, body: f32) -> f32 {
     if !kernel.keep {
-        return (body * 0.03).max(0.01);
+        return 0.008;
     }
-    let breath = 1.0 + swell.clamp(0.0, 1.4) * 0.07;
     if kernel.parent == kernel.id {
+        let breath = 1.0 + swell.clamp(0.0, 1.4) * 0.04;
         return root_radius(kernel.vigor, body * breath);
     }
-    let portion = 0.18 + kernel.vigor * 0.28;
-    let goal = parent_radius * portion * breath;
-    goal.clamp((parent_radius * 0.05).max(0.01), parent_radius * 0.55)
+    let wave = boil_wave(kernel.phase);
+    let amp = boil_amp(swell);
+    let portion = 0.09 + wave * (0.07 + 0.18 * amp);
+    (parent_radius * portion).clamp((parent_radius * 0.04).max(0.006), parent_radius * 0.32)
 }
 
-/// Grows toward `goal` slowly enough that a new glob blisters out of its parent.
+/// Tracks `goal`. A young child stays under a rising cap so it leaves the skin
+/// instead of appearing whole. After that, a child follows the boil.
 fn eased_radius(
     current: f32,
     goal: f32,
@@ -644,28 +678,50 @@ fn eased_radius(
     child: bool,
 ) -> f32 {
     let tau = if goal < current {
-        0.34
-    } else if age < 1.0 {
-        1.05
+        0.22
+    } else if child && age < BLISTER_SECS {
+        0.45
+    } else if child {
+        0.07
     } else {
-        0.62
+        0.22
     };
     let ease = 1.0 - (-dt / tau).exp();
     let mut next = current + (goal - current) * ease;
-    if next > current {
-        let rate = if child { 1.15 } else { 0.85 };
-        next = next.min(current + dt * goal.max(current) * rate);
-        if child {
-            let cap = parent_radius * (0.045 + emerge(age) * 0.6);
-            next = next.min(cap.max(current));
-        }
+    if child && age < BLISTER_SECS && next > current {
+        let cap = parent_radius * (0.04 + emerge(age) * 0.16);
+        next = next.min(cap.max(current));
     }
     next
 }
 
+/// How long a new child takes to reach the skin.
+const BLISTER_SECS: f32 = 0.28;
+
 fn emerge(age: f32) -> f32 {
-    let t = (age / 1.05).clamp(0.0, 1.0);
+    let t = (age / BLISTER_SECS).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn boil_amp(swell: f32) -> f32 {
+    let swell = positive(swell);
+    swell / (swell + 0.9)
+}
+
+fn boil_wave(phase: f32) -> f32 {
+    0.5 + 0.5 * phase.sin()
+}
+
+fn boil_phase(id: u32, seed: u32) -> f32 {
+    unit_from(id, seed) * std::f32::consts::TAU
+}
+
+/// How far globs may travel. The slider opens a leash on its own, and treble
+/// adds more without pinning the body at the edge of the view.
+fn reach_of(frame: &FeatureFrame, high: f32) -> f32 {
+    let weight = if high.is_finite() { high.clamp(0.0, 2.0) } else { 1.0 };
+    let from_music = 1.6 * (1.0 - (-high_energy(frame) * 1.8).exp());
+    weight * 0.85 + from_music * (0.35 + 0.65 * weight)
 }
 
 fn screen_fraction(size: f32, drive: f32) -> f32 {
@@ -1072,6 +1128,7 @@ mod tests {
             hue,
             vigor: 0.5,
             age: 1.0,
+            phase: 0.0,
             keep: true,
         }
     }

@@ -172,9 +172,6 @@ impl App {
 
     fn paint(&mut self, window: &Window) -> Paint {
         let pixels = panel::scale_factor(window);
-        if !self.settings.panel_open {
-            return Paint::empty(pixels);
-        }
         let mut edited = self.settings.clone();
         let bands = picture_emphasis(edited.emphasis).apply(self.latest).bands;
         let paint = {
@@ -288,6 +285,7 @@ fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook, Accr
         symmetry: settings.symmetry,
         seed: nebula_seed(settings.nebula_seed),
         size: settings.size,
+        high: settings.emphasis.high,
     };
     (string, nebula, ferro, accrete)
 }
@@ -342,9 +340,7 @@ impl ApplicationHandler for App {
         if window.id() != id {
             return;
         }
-        if self.settings.panel_open
-            && let Some(panel) = self.panel.as_mut()
-        {
+        if let Some(panel) = self.panel.as_mut() {
             let _ = panel.on_event(&window, &event);
         }
         if is_close(&event) || is_escape_event(&event) {

@@ -2,9 +2,11 @@
 
 //! The hideable panel on the left of the field.
 //!
+//! It slides in from the left edge and spans the window from top to bottom.
 //! It edits [`aether_protocol::Settings`] in place. The caller publishes a
 //! change and moves the window when the chosen display changes. `S` is handled
-//! outside egui so it still works while a slider is focused.
+//! outside egui so it still works while a slider is focused. The caller steps
+//! this every frame so the slide plays on the way out.
 
 use aether_analysis::Bands;
 use aether_protocol::{DisplayInfo, EffectId, Emphasis, Settings};
@@ -102,45 +104,60 @@ fn apply_accent(ctx: &egui::Context, effect: EffectId) {
     });
 }
 
+/// Outer width of the drawer, in points. The slide travels by this much.
+const DRAWER_WIDTH: f32 = 300.0;
+
 fn paint(ctx: &egui::Context, settings: &mut Settings, displays: &[DisplayInfo], bands: Bands) {
+    let open =
+        ctx.animate_bool_with_time(egui::Id::new("aether-drawer"), settings.panel_open, 0.18);
+    if open <= 0.001 {
+        return;
+    }
+    let x = (open - 1.0) * DRAWER_WIDTH;
     egui::Area::new(egui::Id::new("aether-panel"))
-        .fixed_pos(egui::pos2(16.0, 16.0))
+        .fixed_pos(egui::pos2(x, 0.0))
         .order(egui::Order::Foreground)
         .fade_in(false)
         .show(ctx, |ui| {
             egui::Frame::new()
-                .inner_margin(12.0)
-                .corner_radius(12.0)
+                .inner_margin(egui::Margin::symmetric(16, 12))
+                .corner_radius(0.0)
                 .fill(egui::Color32::from_rgba_unmultiplied(12, 14, 20, 220))
                 .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(28)))
                 .show(ui, |ui| {
-                    let height = (ctx.screen_rect().height() - 48.0).max(120.0);
-                    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
-                        ui.set_width(276.0);
-                        ui.heading("Aether");
-                        effect_row(ui, settings);
-                        section(ui, "Display");
-                        display_rows(ui, settings, displays);
-                        section(ui, "Response");
-                        response_rows(ui, settings);
-                        section(ui, "Balance");
-                        balance_rows(ui, settings);
-                        ui.label("Mids stay at full strength.");
-                        section(ui, "Look");
-                        look_rows(ui, settings);
-                        section(ui, "Bands");
-                        meter_rows(ui, bands);
-                        ui.add_space(8.0);
-                        if ui.button("Hide (S)").clicked() {
-                            settings.panel_open = false;
-                        }
-                    });
+                    let height = (ctx.screen_rect().height() - 24.0).max(0.0);
+                    ui.set_width(DRAWER_WIDTH - 32.0);
+                    ui.set_min_height(height);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().slider_width = 150.0;
+                    drawer_rows(ui, settings, displays, bands);
                 });
         });
 }
 
+fn drawer_rows(ui: &mut egui::Ui, settings: &mut Settings, displays: &[DisplayInfo], bands: Bands) {
+    ui.heading("Aether");
+    effect_row(ui, settings);
+    section(ui, "Display");
+    display_rows(ui, settings, displays);
+    section(ui, "Response");
+    response_rows(ui, settings);
+    section(ui, "Balance");
+    balance_rows(ui, settings);
+    ui.label("Mids stay at full strength.");
+    section(ui, "Look");
+    look_rows(ui, settings);
+    section(ui, "Bands");
+    meter_rows(ui, bands);
+    let spare = (ui.available_height() - 28.0).max(0.0);
+    ui.add_space(spare);
+    if ui.button("Hide (S)").clicked() {
+        settings.panel_open = false;
+    }
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(8.0);
+    ui.add_space(6.0);
     ui.label(egui::RichText::new(title).strong());
 }
 
@@ -212,12 +229,10 @@ fn balance_rows(ui: &mut egui::Ui, settings: &mut Settings) {
 fn look_rows(ui: &mut egui::Ui, settings: &mut Settings) {
     slider(ui, &mut settings.glow, 0.0..=2.0, "Glow");
     slider(ui, &mut settings.particles, 0.0..=2.0, "Particles");
-    ui.label("String: amount. Nebula: ceiling. Ferrofluid: fluid. Accrete: limit.");
     slider(ui, &mut settings.color, 0.0..=1.0, "Color");
-    ui.label("String: hue. Nebula: speed. Ferrofluid: palette. Accrete: drift.");
     slider(ui, &mut settings.motion, 0.0..=2.0, "Motion");
     slider(ui, &mut settings.size, 0.0..=2.0, "Size");
-    ui.label("Accrete: average body size. String, nebula, and ferrofluid ignore it.");
+    ui.label("Particles: limit. Color: drift. Size: average.");
     ui.checkbox(&mut settings.symmetry, "Mirror");
     seed_row(ui, settings);
 }

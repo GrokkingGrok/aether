@@ -1,55 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Ferrofluid: additive droplet mask, then a lit surface.
+//! Full-resolution march of the ferrofluid into the shared HDR target.
 //!
 //! Bloom stays in the string pass. When the device cannot filter
-//! `Rgba16Float`, the surface is tonemapped straight onto the swapchain.
-//! The magnet itself is not drawn.
+//! `Rgba16Float`, the fluid is tonemapped straight onto the swapchain. The
+//! field and its poles are never drawn. Only the spikes they raise are.
 
-use crate::ferro_mesh::{self, Mesh, Vertex};
+use aether_ferro::{MAX_DROPS, Snapshot, Vec3};
+
 use crate::string_pass::FIELD;
-
-const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x3];
-
-const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
-    color: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    },
-    alpha: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    },
-};
 
 /// What one ferrofluid frame needs from the simulation.
 pub(crate) struct Draw<'a> {
-    /// Droplet quads. Color lives on the vertices.
-    pub mesh: &'a Mesh,
-    /// Bloom strength. The string pass applies it after this surface.
+    /// Drops, globs, field, and eye.
+    pub snapshot: &'a Snapshot,
+    /// Bloom multiplier. `1` is nominal. Ignored when bloom is unavailable.
     pub glow: f32,
 }
 
 /// GPU resources for the ferrofluid.
 pub(crate) struct FerroPass {
-    splat: wgpu::RenderPipeline,
-    shade: wgpu::RenderPipeline,
-    vertices: wgpu::Buffer,
+    march: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
-    shade_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    mask: wgpu::TextureView,
-    shade_bind: wgpu::BindGroup,
-    mask_format: wgpu::TextureFormat,
+    bind: wgpu::BindGroup,
+    /// The march target is the shared HDR buffer, so the shader skips its tonemap.
+    hdr: bool,
+    size: (u32, u32),
 }
 
 impl FerroPass {
-    /// Creates the mask and the shade pass.
+    /// Creates the full-resolution march.
     ///
-    /// `bloom` must match [`crate::string_pass::StringPass::has_bloom`].
+    /// `bloom` must match [`crate::string_pass::StringPass::has_bloom`]. When
+    /// it is set, the fluid is drawn into the shared HDR target.
     pub(crate) fn new(
         device: &wgpu::Device,
         width: u32,
@@ -57,37 +40,48 @@ impl FerroPass {
         surface_format: wgpu::TextureFormat,
         bloom: bool,
     ) -> Self {
-        let splat_module = shader(device, "ferro-splat", include_str!("shaders/ferro_splat.wgsl"));
-        let shade_module = shader(device, "ferro-shade", include_str!("shaders/ferro_shade.wgsl"));
-        let shade_layout = shade_layout(device);
-        let uniform = uniform_buffer(device);
-        let sampler = linear_sampler(device);
-        let mask_format =
-            if bloom { wgpu::TextureFormat::Rgba16Float } else { wgpu::TextureFormat::Rgba8Unorm };
-        let mask = mask_view(device, width.max(1), height.max(1), mask_format);
-        let shade_bind = shade_bind(device, &shade_layout, &mask, &sampler, &uniform);
-        let shade_format = if bloom { wgpu::TextureFormat::Rgba16Float } else { surface_format };
+        let format = if bloom { wgpu::TextureFormat::Rgba16Float } else { surface_format };
+        Self::with_format(device, width, height, format, bloom)
+    }
+
+    fn with_format(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        hdr: bool,
+    ) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ferro"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ferro.wgsl").into()),
+        });
+        let layout = uniform_layout(device);
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ferro"),
+            size: UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ferro"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+        });
         Self {
-            splat: splat_pipeline(device, &splat_module, mask_format),
-            shade: shade_pipeline(device, &shade_layout, &shade_module, shade_format),
-            vertices: vertex_buffer(device),
+            march: march_pipeline(device, &layout, &module, format),
             uniform,
-            shade_layout,
-            sampler,
-            mask,
-            shade_bind,
-            mask_format,
+            bind,
+            hdr,
+            size: (width.max(1), height.max(1)),
         }
     }
 
-    /// Recreates the mask after a resize.
-    pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    /// Records the viewport size used for the lens and the silhouette.
+    pub(crate) fn resize(&mut self, _device: &wgpu::Device, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
         }
-        self.mask = mask_view(device, width, height, self.mask_format);
-        self.shade_bind =
-            shade_bind(device, &self.shade_layout, &self.mask, &self.sampler, &self.uniform);
+        self.size = (width, height);
     }
 
     /// Records the fluid into `hdr` when bloom exists, otherwise into `target`.
@@ -101,120 +95,112 @@ impl FerroPass {
         hdr: Option<&wgpu::TextureView>,
         draw: &Draw<'_>,
     ) {
-        let tonemap = hdr.is_none();
-        self.write_frame(queue, tonemap);
-        self.write_vertices(queue, &draw.mesh.vertices);
-        self.draw_splat(encoder, vertex_limit(draw.mesh.vertices.len()));
-        let output = hdr.unwrap_or(target);
-        self.draw_shade(encoder, output);
-    }
-
-    fn write_frame(&self, queue: &wgpu::Queue, tonemap: bool) {
-        let uniform = ShadeUniform { flags: [if tonemap { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0] };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-    }
-
-    fn write_vertices(&self, queue: &wgpu::Queue, vertices: &[Vertex]) {
-        if vertices.is_empty() {
+        if self.hdr
+            && let Some(hdr) = hdr
+        {
+            queue.write_buffer(
+                &self.uniform,
+                0,
+                bytemuck::bytes_of(&self.uniform_for(draw, false)),
+            );
+            self.draw_march(encoder, hdr);
             return;
         }
-        let bytes = bytemuck::cast_slice(vertices);
-        let capacity = usize::try_from(self.vertices.size()).unwrap_or(0);
-        let end = bytes.len().min(capacity);
-        if end > 0 {
-            queue.write_buffer(&self.vertices, 0, &bytes[..end]);
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.uniform_for(draw, true)));
+        self.draw_march(encoder, target);
+    }
+
+    fn uniform_for(&self, draw: &Draw<'_>, tonemap: bool) -> FluidUniform {
+        let shot = draw.snapshot;
+        let mut drops = [[0.0_f32; 4]; DROP_SLOTS];
+        let count = shot.drops.len().min(MAX_DROPS);
+        for (index, drop) in shot.drops.iter().take(count).enumerate() {
+            let first = index * 3;
+            drops[first] = [drop.position.x, drop.position.y, drop.position.z, drop.radius];
+            drops[first + 1] = [drop.color[0], drop.color[1], drop.color[2], 0.0];
+            drops[first + 2] = [drop.center.x, drop.center.y, drop.center.z, drop.reach];
+        }
+        let mut poles = [[0.0_f32; 4]; 4];
+        for (slot, pole) in poles.iter_mut().zip(&shot.poles) {
+            *slot = [pole.position.x, pole.position.y, pole.position.z, pole.strength];
+        }
+        poles[3] = [shot.axis.x, shot.axis.y, shot.axis.z, shot.stretch];
+        let spikes = shot.spikes;
+        FluidUniform {
+            inv_view_proj: inverse_view(shot.eye, aspect(self.size)),
+            eye: [shot.eye.x, shot.eye.y, shot.eye.z, shot.time],
+            look: [
+                f32_usize(count),
+                if tonemap { 1.0 } else { 0.0 },
+                f32_u32(self.size.1),
+                shot.blend,
+            ],
+            spikes: [spikes.height, spikes.density, spikes.shimmer, spikes.phase],
+            relief: [shot.spread, TERRACES, CONTOUR, shot.sparkle],
+            poles,
+            drops,
         }
     }
 
-    fn draw_splat(&self, encoder: &mut wgpu::CommandEncoder, count: u32) {
+    fn draw_march(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("ferro-splat"),
-            color_attachments: &[Some(color_attachment(
-                &self.mask,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            ))],
+            label: Some("ferro"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(FIELD),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.splat);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        if count > 0 {
-            pass.draw(0..count, 0..1);
-        }
-    }
-
-    fn draw_shade(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("ferro-shade"),
-            color_attachments: &[Some(color_attachment(view, wgpu::LoadOp::Clear(FIELD)))],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.shade);
-        pass.set_bind_group(0, &self.shade_bind, &[]);
+        pass.set_pipeline(&self.march);
+        pass.set_bind_group(0, &self.bind, &[]);
         pass.draw(0..3, 0..1);
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ShadeUniform {
-    /// `x` is 1 when the shade pass tonemaps. Matches `flags` in the shader.
-    flags: [f32; 4],
+/// Relief terraces per glob reach.
+const TERRACES: f32 = 4.0;
+/// How dark the contour lines between terraces are.
+const CONTOUR: f32 = 0.3;
+/// Three vec4 slots per drop.
+const DROP_SLOTS: usize = MAX_DROPS * 3;
+
+fn inverse_view(eye: Vec3, aspect_ratio: f32) -> [[f32; 4]; 4] {
+    let eye = glam::Vec3::new(eye.x, eye.y, eye.z);
+    let view = glam::Mat4::look_at_rh(eye, glam::Vec3::ZERO, glam::Vec3::Y);
+    let projection =
+        glam::Mat4::perspective_rh(50.0_f32.to_radians(), aspect_ratio.max(0.01), 0.05, 40.0);
+    let clip = glam::Mat4::from_cols(
+        glam::Vec4::new(1.0, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 1.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, 0.5, 0.0),
+        glam::Vec4::new(0.0, 0.0, 0.5, 1.0),
+    );
+    (clip * projection * view).inverse().to_cols_array_2d()
 }
 
-fn splat_pipeline(
-    device: &wgpu::Device,
-    module: &wgpu::ShaderModule,
-    format: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("ferro-splat-layout"),
-        bind_group_layouts: &[],
-        push_constant_ranges: &[],
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ferro-splat"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[vertex_layout()],
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(ADDITIVE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview: None,
-        cache: None,
-    })
+fn aspect(size: (u32, u32)) -> f32 {
+    f32_u32(size.0) / f32_u32(size.1.max(1))
 }
 
-fn shade_pipeline(
+fn march_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     module: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("ferro-shade-layout"),
+        label: Some("ferro"),
         bind_group_layouts: &[layout],
         push_constant_ranges: &[],
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ferro-shade"),
+        label: Some("ferro"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module,
@@ -222,7 +208,10 @@ fn shade_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
@@ -231,7 +220,7 @@ fn shade_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend: Some(wgpu::BlendState::REPLACE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -240,161 +229,84 @@ fn shade_pipeline(
     })
 }
 
-fn shade_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("ferro-shade"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
+        label: Some("ferro"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
             },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
+            count: None,
+        }],
     })
 }
 
-fn shade_bind(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    view: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
-    uniform: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ferro-shade"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-            wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
-        ],
-    })
+/// `value` is a pixel size below `2^24`, so it is an exact `f32`.
+#[allow(clippy::cast_precision_loss)]
+fn f32_u32(value: u32) -> f32 {
+    value as f32
 }
 
-fn uniform_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ferro-shade"),
-        size: u64::try_from(std::mem::size_of::<ShadeUniform>()).unwrap_or(16),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
+fn f32_usize(value: usize) -> f32 {
+    u32::try_from(value).map_or(0.0, f32_u32)
 }
 
-fn vertex_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    let stride = u64::try_from(std::mem::size_of::<Vertex>()).unwrap_or(16);
-    let count = u64::try_from(ferro_mesh::MAX_VERTICES).unwrap_or(1);
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("ferro-drops"),
-        size: stride * count,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
+/// Bytes in [`FluidUniform`]. `ferro.wgsl` declares the same struct.
+const UNIFORM_BYTES: u64 = 2880;
 
-fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    wgpu::VertexBufferLayout {
-        array_stride: u64::try_from(std::mem::size_of::<Vertex>()).unwrap_or(28),
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &ATTRIBUTES,
-    }
-}
-
-fn mask_view(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("ferro-mask"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-fn linear_sampler(device: &wgpu::Device) -> wgpu::Sampler {
-    device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("ferro-linear"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
-        ..Default::default()
-    })
-}
-
-fn color_attachment(
-    view: &wgpu::TextureView,
-    load: wgpu::LoadOp<wgpu::Color>,
-) -> wgpu::RenderPassColorAttachment<'_> {
-    wgpu::RenderPassColorAttachment {
-        view,
-        resolve_target: None,
-        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
-    }
-}
-
-fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    })
-}
-
-fn vertex_limit(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(0).min(u32::try_from(ferro_mesh::MAX_VERTICES).unwrap_or(0))
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FluidUniform {
+    inv_view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    look: [f32; 4],
+    spikes: [f32; 4],
+    relief: [f32; 4],
+    poles: [[f32; 4]; 4],
+    drops: [[f32; 4]; DROP_SLOTS],
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ShadeUniform;
+    use super::{FluidUniform, UNIFORM_BYTES, inverse_view};
+    use aether_ferro::camera_eye;
 
-    #[test]
-    fn the_shade_uniform_matches_the_shader() {
-        assert_eq!(std::mem::size_of::<ShadeUniform>(), 16);
+    fn project(inverse: [[f32; 4]; 4], point: [f32; 3]) -> [f32; 3] {
+        let forward = glam::Mat4::from_cols_array_2d(&inverse).inverse();
+        let clip = forward * glam::Vec4::new(point[0], point[1], point[2], 1.0);
+        [clip.x / clip.w, clip.y / clip.w, clip.z / clip.w]
     }
 
     #[test]
-    fn the_ferro_shaders_validate() {
-        for source in
-            [include_str!("shaders/ferro_splat.wgsl"), include_str!("shaders/ferro_shade.wgsl")]
-        {
-            let module = wgpu::naga::front::wgsl::parse_str(source).expect("shader parses");
-            let mut validator = wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::default(),
-            );
-            validator.validate(&module).expect("shader validates");
-        }
+    fn the_fluid_sits_inside_the_view() {
+        let inverse = inverse_view(camera_eye(0.0), 16.0 / 9.0);
+        let origin = project(inverse, [0.0, 0.0, 0.0]);
+        assert!(origin[2] > 0.0 && origin[2] < 1.0, "{origin:?}");
+        assert!(origin[0].abs() < 0.1 && origin[1].abs() < 0.1, "{origin:?}");
+        let side = project(inverse, [3.0, 0.0, 0.0]);
+        assert!(side[0].abs() < 1.0, "{side:?}");
+        let top = project(inverse, [0.0, 1.64, 0.0]);
+        assert!(top[1].abs() < 1.0, "{top:?}");
+    }
+
+    #[test]
+    fn the_uniform_matches_the_shader() {
+        assert_eq!(std::mem::size_of::<FluidUniform>(), 2880);
+        assert_eq!(UNIFORM_BYTES, 2880);
+    }
+
+    #[test]
+    fn the_ferro_shader_validates() {
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("shaders/ferro.wgsl"))
+            .expect("shader parses");
+        let mut validator = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::default(),
+        );
+        validator.validate(&module).expect("shader validates");
     }
 }

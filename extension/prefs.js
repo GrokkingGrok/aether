@@ -52,8 +52,8 @@ export default class AetherPreferences extends ExtensionPreferences {
             title: _('Look'),
             description: _(
                 'Glow is shared. Particles: amount, ceiling, fluid, or limit. '
-                + 'Color: hue, speed, palette, or drift. '
-                + 'Size sets the accrete average.',
+                + 'Color: hue, speed, or drift. '
+                + 'Size sets the accrete average and the ferrofluid drops.',
             ),
         });
         page.add(look);

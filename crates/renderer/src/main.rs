@@ -9,7 +9,6 @@
 
 mod accrete_pass;
 mod app;
-mod ferro_mesh;
 mod ferro_pass;
 mod gpu;
 mod mesh;

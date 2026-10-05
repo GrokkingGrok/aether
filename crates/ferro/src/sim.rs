@@ -1,112 +1,218 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Steps the ferrofluid: cohesion, the armed magnet, and the polarity flip.
+//! Drops of ferrofluid held together by cohesion and moved by an imaginary
+//! field.
 //!
-//! Droplet count follows the Particles slider. `0` clears the fluid. Color
-//! turns the palette. Each glob keeps its own hue, touching globs mix, and a
-//! wave sweeps the palette and then lets new colors return. Motion scales the
-//! pull. `0` leaves every droplet and its color where they are, and does not
-//! flip the magnet.
+//! Every drop is a sphere the renderer melts into its neighbors. Drops that
+//! touch are one glob. Cohesion pulls nearby drops to a rest spacing and lets
+//! go past a reach, so a glob that is pulled hard enough necks and tears.
 //!
-//! Sideways neighbors repel, so a glob cannot travel as one stiff arc. Neighbors
-//! lined up with the pull attract, which stretches a string between the edge
-//! film and the droplets that have lifted off it.
+//! The field has a core at the middle and three poles that orbit it. The core
+//! pulls harder as the music gets louder. The poles are fed by the low, mid,
+//! and high bands and stretch the glob toward themselves. Mids also swirl the
+//! fluid around the core. An accented low-end hit reverses the core for a
+//! moment and throws the glob apart into several pieces, and each piece gets
+//! its own shift of hue. The pieces bounce off the walls of the view and off
+//! each other when they meet fast, then the core draws them back and they
+//! join. Joined drops blend their hues over a couple of seconds.
 
-use aether_analysis::FeatureFrame;
+use aether_analysis::{FeatureFrame, NOMINAL_LOUDNESS};
 
-use crate::vec2::Vec2;
+use crate::color::{lab_from_hue, mean_hue, mix_hue};
+use crate::vec3::Vec3;
 
-/// Droplets at the nominal slider position.
-const BASE_DROPS: f32 = 480.0;
-/// Hard cap. The mesh is sized for this many droplets.
-const MAX_DROPS: usize = 1024;
-/// How close to the center a droplet counts as gathered there.
-const CENTER_REACH: f32 = 0.62;
-/// How close to an edge a droplet counts as gathered there.
-const EDGE_REACH: f32 = 0.16;
-/// Depth of the edge film. Inside this band the wall can outpull a quiet magnet.
-const WALL: f32 = 0.08;
-/// Share of the fluid that flips the armed magnet.
-const FLIP_AT: f32 = 0.95;
-/// Radial neighbors inside this distance form a string.
-const STRING_REACH: f32 = 0.16;
-/// Preferred spacing along a string.
-const CHAIN_REST: f32 = 0.032;
-/// Sideways neighbors inside this distance are pushed apart.
-const SIDE_REACH: f32 = 0.04;
-/// Touching droplets blend their hues inside this distance.
-const COMBINE: f32 = 0.055;
-const ASPECT_DEFAULT: f32 = 16.0 / 9.0;
+/// Drops the renderer has room for.
+pub const MAX_DROPS: usize = 56;
 
-/// Picture knobs for the ferrofluid. Glow, mirror, and seed are not its concern.
+/// Rest distance of the eye from the origin.
+pub const CAMERA_DISTANCE: f32 = 4.6;
+
+/// Drops at the nominal Particles setting.
+const BASE_DROPS: f32 = 28.0;
+/// Drop radius at the nominal Size setting.
+const DROP_RADIUS: f32 = 0.36;
+/// Rest spacing, as a share of the two radii.
+const REST: f32 = 0.6;
+/// Cohesion lets go past this share of the two radii.
+const REACH: f32 = 1.45;
+/// Drops closer than this share of the two radii are one glob.
+const LINK: f32 = 1.12;
+/// Pressure inside the rest spacing.
+const STIFF: f32 = 46.0;
+/// Peak cohesion between the rest spacing and the reach.
+const COHESION: f32 = 7.5;
+/// Velocity sharing between neighbors.
+const VISCOSITY: f32 = 1.6;
+/// Velocity lost per second to the medium.
+const DRAG: f32 = 0.7;
+/// Spring of the core magnet at nominal loudness.
+const CORE: f32 = 1.9;
+/// Pull of one pole at a band energy of `1`.
+const POLE: f32 = 3.4;
+/// Tangential pull of the mids around the core.
+const SWIRL: f32 = 1.5;
+/// How hard a beat pushes a glob outward from its center.
+const THROB: f32 = 4.0;
+/// Launch speed of a full-strength tear.
+const BURST_SPEED: f32 = 2.7;
+/// Smallest onset that can tear the glob.
+const BURST_FLOOR: f32 = 0.16;
+/// Seconds before the glob can tear again.
+const BURST_REST: f32 = 0.45;
+/// Two globs that meet faster than this bounce instead of joining.
+const BOUNCE_SPEED: f32 = 1.1;
+/// Share of the closing speed a bounce keeps.
+const RESTITUTION: f32 = 0.55;
+/// Seconds for joined drops to share their hue.
+const MIX_SECS: f32 = 2.2;
+/// Longest integration step, in seconds.
+const SUBSTEP: f32 = 1.0 / 120.0;
+/// Half the visible height at the origin, in world units.
+const VIEW_HALF: f32 = 2.14;
+
+/// Picture knobs for the ferrofluid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
-    /// How much fluid. `0` clears it. `1` is the nominal count. `2` doubles it.
+    /// How much fluid. `1` is 28 drops, `2` is 56. `0` clears it.
     pub particles: f32,
-    /// Palette turn in hue turns. `0` leaves each glob's own color.
+    /// Hue drift in turns per second at full travel. `0` keeps each glob's
+    /// hue, and only joins and tears change it.
     pub color: f32,
-    /// Scales the magnetic pull. `0` freezes the fluid and its colors.
+    /// Speed of the whole fluid. `0` freezes the drops and their colors.
     pub motion: f32,
+    /// Drop size, `0..=2`. `1` is nominal.
+    pub size: f32,
+    /// Changes how the glob tears.
+    pub seed: u32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { particles: 1.0, color: 0.0, motion: 1.0 }
+        Self { particles: 1.0, color: 0.0, motion: 1.0, size: 1.0, seed: 1 }
     }
 }
 
-/// Which magnet is gathering the fluid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pole {
-    /// The hidden magnet at the center is pulling.
-    Center,
-    /// The four edges are pulling.
-    Edges,
+/// One drop the renderer melts into the surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drop {
+    /// Center of the sphere.
+    pub position: Vec3,
+    /// Radius of the sphere.
+    pub radius: f32,
+    /// `OKLab` color before the relief tint.
+    pub color: [f32; 3],
+    /// Center of mass of the glob this drop belongs to.
+    pub center: Vec3,
+    /// Equivalent radius of that glob. The relief tint is measured in it.
+    pub reach: f32,
 }
 
-/// One droplet the renderer turns into part of the surface.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bead {
-    /// Position in screen units. Y edges are ±1. X edges are ±aspect.
-    pub position: Vec2,
-    /// Metaball radius across the string. The mesh stretches it along `axis`.
-    pub radius: f32,
-    /// Surface color for this droplet.
-    pub color: [f32; 3],
-    /// Unit direction of the pull. The droplet is drawn long on this axis.
-    pub axis: Vec2,
+/// One pole of the imaginary field.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Pole {
+    /// Where the pole sits.
+    pub position: Vec3,
+    /// How hard it pulls, after easing. `0` is off.
+    pub strength: f32,
+}
+
+/// The spikes the field raises on the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Spikes {
+    /// Spike height as a share of the glob's reach.
+    pub height: f32,
+    /// Spikes per radian on a glob of nominal size.
+    pub density: f32,
+    /// Fast tremor of the spike tips, from the highs.
+    pub shimmer: f32,
+    /// Slow turn of the spike lattice, in radians.
+    pub phase: f32,
 }
 
 /// Everything the renderer needs for one frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     /// The fluid. Empty when the Particles slider is `0`.
-    pub beads: Vec<Bead>,
-    /// Width of the frame in the same units as the Y edges (±1).
-    pub aspect: f32,
-    /// The magnet that is armed this frame.
-    pub pole: Pole,
+    pub drops: Vec<Drop>,
+    /// The three orbiting poles: low, mid, and high bands.
+    pub poles: [Pole; 3],
+    /// The spike field.
+    pub spikes: Spikes,
+    /// Eye position. The lens looks at the origin.
+    pub eye: Vec3,
+    /// Smooth-union width. Drops closer than this melt together.
+    pub blend: f32,
+    /// Hue turn per unit of relief, in radians.
+    pub spread: f32,
+    /// Unit direction of the field. Globs stretch and spikes stand along it.
+    pub axis: Vec3,
+    /// How far the field draws each glob out along `axis`. `0` leaves it
+    /// round, `1` makes it twice as long and keeps its volume.
+    pub stretch: f32,
+    /// Glow of the spike tips, from the highs and the beat.
+    pub sparkle: f32,
+    /// Seconds of fluid time. Motion `0` stops it.
+    pub time: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Mote {
+    position: Vec3,
+    velocity: Vec3,
+    /// Radius at the nominal Size setting.
+    base: f32,
+    hue: f32,
+    /// Eases from `0` to `1` when a drop appears and back when it leaves.
+    presence: f32,
+    /// Index into the glob list from the last labeling.
+    glob: usize,
+    /// Which piece of the last tear this drop flew with.
+    piece: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Glob {
+    center: Vec3,
+    reach: f32,
+    members: usize,
+}
+
+/// Music envelopes the field reads.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ear {
+    loud: f32,
+    low: f32,
+    mid: f32,
+    high: f32,
+    centroid: f32,
+    /// Decaying peak of the low-end onsets.
+    surge: f32,
+    /// Running average of the low-end onsets. A tear needs to stand out from it.
+    habit: f32,
 }
 
 /// The running ferrofluid.
 #[derive(Debug, Clone)]
 pub struct FerroSim {
     motes: Vec<Mote>,
-    pole: Pole,
+    globs: Vec<Glob>,
+    ear: Ear,
+    spikes: Spikes,
+    poles: [Pole; 3],
+    axis: Vec3,
+    stretch: f32,
     aspect: f32,
-    pull: f32,
-    surge: f32,
-    wash: f32,
+    scale: f32,
     time: f32,
+    orbit: f32,
+    /// `1` right after a tear, while the core pushes instead of pulls.
+    reversal: f32,
+    /// `1` right after a tear, while pieces of it barely hold each other.
+    loosen: f32,
+    cooldown: f32,
+    tears: u32,
     color: f32,
-    radius: f32,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Mote {
-    position: Vec2,
-    velocity: Vec2,
-    hue: f32,
+    seed: u32,
 }
 
 impl Default for FerroSim {
@@ -116,502 +222,547 @@ impl Default for FerroSim {
 }
 
 impl FerroSim {
-    /// Fluid beaded along the edges, with the center magnet armed.
+    /// One calm glob at the center.
     #[must_use]
     pub fn new() -> Self {
-        let count = drop_count(1.0);
-        Self {
-            motes: (0..count).map(|index| mote_on_edge(index, count, ASPECT_DEFAULT)).collect(),
-            pole: Pole::Center,
-            aspect: ASPECT_DEFAULT,
-            pull: 0.42,
-            surge: 0.0,
-            wash: 0.0,
+        let mut sim = Self {
+            motes: Vec::new(),
+            globs: Vec::new(),
+            ear: Ear::default(),
+            spikes: Spikes { height: 0.06, density: 16.0, shimmer: 0.0, phase: 0.0 },
+            poles: [Pole::default(); 3],
+            axis: Vec3::new(1.0, 0.0, 0.0),
+            stretch: 0.0,
+            aspect: 16.0 / 9.0,
+            scale: 1.0,
             time: 0.0,
+            orbit: 0.0,
+            reversal: 0.0,
+            loosen: 0.0,
+            cooldown: 0.0,
+            tears: 0,
             color: 0.0,
-            radius: 0.028,
-        }
+            seed: 1,
+        };
+        sim.restart();
+        sim
     }
 
-    /// Returns the fluid to the edges and arms the center magnet.
+    /// Gathers the fluid back into one calm glob.
     ///
-    /// Selecting the effect calls this so the gather starts from the frame.
-    pub fn restart(&mut self, aspect: f32) {
-        let aspect = safe_aspect(aspect);
-        let count = self.motes.len();
-        self.aspect = aspect;
-        self.pole = Pole::Center;
-        self.pull = 0.42;
-        self.surge = 0.0;
-        self.wash = 0.0;
-        self.motes = (0..count).map(|index| mote_on_edge(index, count.max(1), aspect)).collect();
+    /// Selecting the effect calls this so it starts whole.
+    pub fn restart(&mut self) {
+        let count = if self.motes.is_empty() { drop_count(1.0) } else { self.motes.len() };
+        let palette = unit_from(self.seed, 11);
+        self.motes = (0..count).map(|index| packed(index, count, self.scale, palette)).collect();
+        self.ear = Ear::default();
+        self.reversal = 0.0;
+        self.loosen = 0.0;
+        self.cooldown = BURST_REST;
+        self.label();
     }
 
-    /// Advances the fluid by `dt` seconds. `dt` is capped by the caller.
+    /// Advances the fluid by `dt` seconds. `aspect` is width over height.
     pub fn step(&mut self, frame: &FeatureFrame, look: Look, dt: f32, aspect: f32) {
-        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        let aspect = safe_aspect(aspect);
-        self.aspect = aspect;
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.1) } else { 0.0 };
+        self.aspect = if aspect.is_finite() { aspect.clamp(0.25, 8.0) } else { 16.0 / 9.0 };
         self.color = if look.color.is_finite() { look.color.clamp(0.0, 1.0) } else { 0.0 };
-        self.time += dt;
-        self.resize(drop_count(look.particles), aspect);
-        let motion = positive(look.motion);
-        if motion < 1.0e-6 || self.motes.is_empty() {
+        self.seed = look.seed;
+        let count = drop_count(look.particles);
+        if count == 0 {
+            self.motes.clear();
+            self.globs.clear();
             return;
         }
-        self.follow_pull(frame, dt);
-        self.paint(frame, dt);
-        let low = low_energy(frame);
-        self.radius = (0.027 + low * 0.008).clamp(0.024, 0.036);
-        let accel = self.accelerations(frame, motion);
-        for (mote, accel) in self.motes.iter_mut().zip(accel) {
-            mote.velocity = mote.velocity.add(accel.scale(dt));
-            mote.velocity = mote.velocity.scale((-dt / 0.28).exp());
-            mote.position = contain(mote.position.add(mote.velocity.scale(dt)), aspect);
+        let fluid = dt * positive(look.motion).min(4.0);
+        let size = size_scale(look.size);
+        if fluid < 1.0e-6 {
+            self.refit_now(count, size);
+            self.label();
+            return;
         }
-        self.consider_pole();
+        self.scale += (size - self.scale) * ease(fluid, 0.4);
+        self.refit(count, fluid);
+        self.time += fluid;
+        self.listen(frame, fluid);
+        self.aim_poles(fluid);
+        let substeps = substeps(fluid);
+        let step = fluid / f32_usize(substeps);
+        for _ in 0..substeps {
+            self.integrate(step);
+        }
+        self.label();
+        self.paint(fluid);
     }
 
     /// The current picture.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
-        let radius = self.radius;
-        let time = self.time;
-        let wash = self.wash;
-        let turn = self.color;
-        let pole = self.pole;
-        let aspect = self.aspect;
+        let drops = self
+            .motes
+            .iter()
+            .map(|mote| {
+                let glob = self.globs.get(mote.glob).copied().unwrap_or_default();
+                Drop {
+                    position: mote.position,
+                    radius: self.radius_of(mote),
+                    color: lab_from_hue(mote.hue),
+                    center: glob.center,
+                    reach: glob.reach.max(self.radius_of(mote)),
+                }
+            })
+            .collect();
+        let loud = self.ear.loud;
         Snapshot {
-            beads: self
-                .motes
-                .iter()
-                .map(|mote| {
-                    let axis = pull_axis(mote.position, pole, aspect);
-                    Bead {
-                        position: mote.position,
-                        radius,
-                        color: hsv(shown_hue(mote, time, wash, turn), 0.82, 1.0),
-                        axis,
-                    }
-                })
-                .collect(),
-            aspect,
-            pole,
+            drops,
+            poles: self.poles,
+            spikes: self.spikes,
+            eye: camera_eye(self.time),
+            blend: DROP_RADIUS * self.scale * 0.8,
+            spread: 1.9 + loud * 1.3,
+            axis: self.axis,
+            stretch: self.stretch,
+            sparkle: (self.ear.high * 0.6 + self.ear.surge * 0.5).min(1.6),
+            time: self.time,
         }
     }
 
-    fn resize(&mut self, count: usize, aspect: f32) {
-        if self.motes.len() == count {
-            return;
-        }
-        if count < self.motes.len() {
-            self.motes.truncate(count);
-            return;
-        }
-        let have = self.motes.len();
-        for index in have..count {
-            self.motes.push(self.spawn(index, aspect));
+    fn radius_of(&self, mote: &Mote) -> f32 {
+        let swell = 1.0 + self.ear.surge.min(1.5) * 0.05 + self.ear.low.min(1.5) * 0.04;
+        mote.base * self.scale * mote.presence * swell
+    }
+
+    /// Adds and removes drops at once. Used while motion is `0`.
+    fn refit_now(&mut self, count: usize, size: f32) {
+        self.scale = size;
+        self.motes.truncate(count);
+        while self.motes.len() < count {
+            let mote = self.spawn();
+            self.motes.push(Mote { presence: 1.0, ..mote });
         }
     }
 
-    fn spawn(&self, index: usize, aspect: f32) -> Mote {
-        match self.pole {
-            Pole::Edges => mote_on_edge(index, (index + 1).max(8), aspect),
-            Pole::Center => {
-                let angle = unit_from(u32_from(index), 3) * std::f32::consts::TAU;
-                let reach = 0.08 + unit_from(u32_from(index), 4) * 0.12;
-                Mote {
-                    position: Vec2::new(angle.cos() * reach, angle.sin() * reach),
-                    velocity: Vec2::default(),
-                    hue: unit_from(u32_from(index), 9),
+    /// New drops grow inside the largest glob. Extra drops shrink, then leave.
+    fn refit(&mut self, count: usize, dt: f32) {
+        while self.motes.len() < count {
+            let mote = self.spawn();
+            self.motes.push(mote);
+        }
+        let grow = ease(dt, 0.35);
+        for (index, mote) in self.motes.iter_mut().enumerate() {
+            let goal = if index < count { 1.0 } else { 0.0 };
+            mote.presence += (goal - mote.presence) * grow;
+        }
+        let mut index = self.motes.len();
+        while index > count {
+            index -= 1;
+            if self.motes[index].presence < 0.05 {
+                self.motes.remove(index);
+            }
+        }
+    }
+
+    fn spawn(&self) -> Mote {
+        let index = self.motes.len();
+        let salt = u32_from(index).wrapping_add(self.tears.wrapping_mul(131));
+        let host = self
+            .globs
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, glob)| glob.members)
+            .map(|(slot, glob)| (slot, *glob));
+        let (glob, center, reach) =
+            host.map_or((0, Vec3::default(), 0.3), |(slot, glob)| (slot, glob.center, glob.reach));
+        let hue = self
+            .motes
+            .iter()
+            .find(|mote| mote.glob == glob)
+            .map_or_else(|| unit_from(self.seed, 11), |mote| mote.hue);
+        Mote {
+            position: center.add(sphere_point(salt, self.seed).scale(reach * 0.4)),
+            velocity: Vec3::default(),
+            base: drop_base(index),
+            hue,
+            presence: 0.0,
+            glob,
+            piece: 0,
+        }
+    }
+
+    fn listen(&mut self, frame: &FeatureFrame, dt: f32) {
+        let bands = &frame.bands;
+        let volume = positive(frame.loudness);
+        let loud = volume / (volume + NOMINAL_LOUDNESS);
+        let low = positive(bands.sub) * 0.8 + positive(bands.bass) + positive(bands.low_mid) * 0.3;
+        let mid = positive(bands.low_mid) * 0.4 + positive(bands.mid);
+        let high = positive(bands.high_mid) * 0.6 + positive(bands.air);
+        let ear = &mut self.ear;
+        ear.loud += (loud - ear.loud) * ease(dt, if loud > ear.loud { 0.08 } else { 0.6 });
+        ear.low += (low - ear.low) * ease(dt, 0.06);
+        ear.mid += (mid - ear.mid) * ease(dt, 0.2);
+        ear.high += (high - ear.high) * ease(dt, 0.05);
+        ear.centroid += (positive(frame.centroid) - ear.centroid) * ease(dt, 1.0);
+        let onset = &frame.onset;
+        let hit = positive(onset.sub) * 0.9 + positive(onset.bass) + positive(onset.low_mid) * 0.35;
+        ear.surge = (ear.surge * (-dt / 0.3).exp()).max(hit);
+        ear.habit += (hit - ear.habit) * ease(dt, 2.5);
+        let bar = (ear.habit * 2.4).max(BURST_FLOOR);
+        self.cooldown -= dt;
+        self.reversal *= (-dt / 0.22).exp();
+        self.loosen *= (-dt / 0.3).exp();
+        if hit > bar && self.cooldown <= 0.0 {
+            self.tear((hit / bar).min(3.0));
+            self.cooldown = BURST_REST;
+        }
+        let ear = self.ear;
+        let height = (0.07 + ear.loud * 0.28 + ear.low.min(1.5) * 0.12 + ear.surge.min(1.5) * 0.14)
+            .clamp(0.0, 0.55);
+        let rise = if height > self.spikes.height { 0.05 } else { 0.35 };
+        self.spikes.height += (height - self.spikes.height) * ease(dt, rise);
+        let density = 15.0 + ear.centroid * 6.0 + ear.high.min(1.5) * 3.0;
+        self.spikes.density += (density - self.spikes.density) * ease(dt, 1.2);
+        self.spikes.shimmer = ear.high.min(1.5);
+        self.spikes.phase += dt * (0.12 + ear.mid.min(1.5) * 0.5);
+    }
+
+    fn aim_poles(&mut self, dt: f32) {
+        let ear = self.ear;
+        self.orbit += dt * (0.18 + ear.mid.min(1.5) * 0.55);
+        let span = (VIEW_HALF * self.aspect * 0.55).clamp(0.9, 2.2);
+        let strengths = [ear.low, ear.mid, ear.high];
+        for (index, pole) in self.poles.iter_mut().enumerate() {
+            let offset = f32_usize(index) * std::f32::consts::TAU / 3.0;
+            let angle = self.orbit + offset;
+            let rise = (self.orbit * 0.7 + offset * 1.3).sin() * 0.7;
+            pole.position = Vec3::new(angle.cos() * span, rise, angle.sin() * 0.9);
+            let goal = strengths[index].min(2.0);
+            pole.strength += (goal - pole.strength) * ease(dt, 0.12);
+        }
+        let turn = self.orbit * 0.45;
+        self.axis = Vec3::new(turn.cos(), 0.35 + turn.sin() * 0.55, (turn * 0.7).sin() * 0.3)
+            .normalize_or_zero();
+        let goal = (0.05 + ear.loud * 0.2 + ear.low.min(1.5) * 0.12 + ear.surge.min(1.5) * 0.35)
+            .min(0.8)
+            * (1.0 - self.reversal);
+        let rise = if goal > self.stretch { 0.08 } else { 0.5 };
+        self.stretch += (goal - self.stretch) * ease(dt, rise);
+    }
+
+    /// Reverses the core for a moment and throws the large globs apart.
+    fn tear(&mut self, strength: f32) {
+        self.tears = self.tears.wrapping_add(1);
+        let salt = self.seed.wrapping_mul(7919).wrapping_add(self.tears.wrapping_mul(104_729));
+        let pieces = usize_from_f32((2.0 + strength * 2.2).round()).clamp(2, 7);
+        let directions: Vec<Vec3> = (0..pieces)
+            .map(|piece| {
+                let point = sphere_point(u32_from(piece), salt);
+                Vec3::new(point.x, point.y * 0.75, point.z * 0.8).normalize_or_zero()
+            })
+            .collect();
+        let shifts: Vec<f32> = (0..pieces)
+            .map(|piece| (unit_from(u32_from(piece), salt ^ 0x5bd1) - 0.5) * 0.55)
+            .collect();
+        let launch = BURST_SPEED * strength.powf(0.6).min(2.2);
+        let hue_kick = strength.min(1.5) / 1.5;
+        let globs = self.globs.clone();
+        for (index, mote) in self.motes.iter_mut().enumerate() {
+            let glob = globs.get(mote.glob).copied().unwrap_or_default();
+            let jitter = sphere_point(u32_from(index), salt ^ 0x2f).scale(0.35);
+            let outward = mote.position.sub(glob.center).normalize_or_zero().add(jitter);
+            if glob.members < 3 {
+                mote.velocity = mote.velocity.add(outward.normalize_or_zero().scale(launch * 0.5));
+                mote.piece = 0;
+                continue;
+            }
+            let piece = nearest(&directions, outward);
+            let pace = 0.75 + 0.5 * unit_from(u32_from(piece), salt ^ 0x77);
+            let throw = directions[piece].scale(launch * pace).add(outward.scale(launch * 0.25));
+            mote.velocity = mote.velocity.add(throw);
+            mote.hue = (mote.hue + shifts[piece] * hue_kick).rem_euclid(1.0);
+            mote.piece = piece + 1;
+        }
+        self.reversal = strength.min(1.0);
+        self.loosen = (0.4 + strength * 0.3).min(1.0);
+    }
+
+    fn integrate(&mut self, dt: f32) {
+        let count = self.motes.len();
+        let mut accel = vec![Vec3::default(); count];
+        let mut kicks = vec![Vec3::default(); count];
+        let radii: Vec<f32> = self.motes.iter().map(|mote| self.radius_of(mote)).collect();
+        for left in 0..count {
+            for right in (left + 1)..count {
+                let a = &self.motes[left];
+                let b = &self.motes[right];
+                let delta = b.position.sub(a.position);
+                let dist = delta.length();
+                let span = radii[left] + radii[right];
+                let reach = span * REACH;
+                if dist >= reach || dist < 1.0e-5 || span < 1.0e-4 {
+                    continue;
+                }
+                let dir = delta.scale(1.0 / dist);
+                let hold = if a.piece == b.piece { 1.0 } else { 1.0 - self.loosen * 0.95 };
+                let force = pair_force(dist, span, hold);
+                let closing = b.velocity.sub(a.velocity);
+                let share = closing.scale(VISCOSITY * hold * (1.0 - dist / reach));
+                accel[left] = accel[left].add(dir.scale(force)).add(share);
+                accel[right] = accel[right].sub(dir.scale(force)).sub(share);
+                let approach = closing.dot(dir);
+                if a.glob != b.glob && dist < span * 0.95 && approach < -BOUNCE_SPEED {
+                    let impulse = dir.scale(-approach * (1.0 + RESTITUTION) * 0.5);
+                    kicks[left] = kicks[left].sub(impulse);
+                    kicks[right] = kicks[right].add(impulse);
                 }
             }
         }
-    }
-
-    fn follow_pull(&mut self, frame: &FeatureFrame, dt: f32) {
-        let onset = onset_sum(frame);
-        self.surge = (self.surge * (-dt / 0.4).exp()).max(onset * 0.85);
-        let target = (drive(frame) + self.surge).clamp(0.42, 2.6);
-        self.pull += (target - self.pull) * (1.0 - (-dt / 0.45).exp());
-    }
-
-    fn paint(&mut self, frame: &FeatureFrame, dt: f32) {
-        let touching = diffuse_hues(&mut self.motes, dt);
-        let onset = onset_sum(frame);
-        let target = (onset * 1.2 + quiet_wave(self.time) * 0.85).clamp(0.0, 1.0);
-        self.wash += (target - self.wash) * (1.0 - (-dt / 0.55).exp());
-        if self.wash > 0.45 {
-            return;
-        }
-        // Joined globs keep the mixed color. Free ones ease toward a new hue.
-        let lively = high_energy(frame) + onset;
-        let rate = (dt * (1.8 + lively) * (1.0 - self.wash)).min(0.06);
-        let slot = wave_slot(self.time);
-        for (mote, joined) in self.motes.iter_mut().zip(touching) {
-            if joined {
-                continue;
-            }
-            let fresh = unit_from(cell_id(mote.position), slot);
-            mote.hue = mix_hue(mote.hue, fresh, rate);
+        let field = self.field_strength();
+        let globs = self.globs.clone();
+        let wall = self.wall();
+        let damp = (-DRAG * dt).exp();
+        for (index, mote) in self.motes.iter_mut().enumerate() {
+            let glob = globs.get(mote.glob).copied().unwrap_or_default();
+            let pull = field_accel(mote.position, glob, &self.poles, field);
+            let velocity = mote.velocity.add(kicks[index]).add(accel[index].add(pull).scale(dt));
+            mote.velocity = velocity.scale(damp);
+            mote.position = mote.position.add(mote.velocity.scale(dt));
+            bounce(mote, radii[index], wall);
         }
     }
 
-    fn accelerations(&self, frame: &FeatureFrame, motion: f32) -> Vec<Vec2> {
+    fn field_strength(&self) -> Field {
+        let ear = self.ear;
+        Field {
+            core: CORE * (0.55 + ear.loud * 0.9) * (1.0 - 2.4 * self.reversal),
+            swirl: SWIRL * ear.mid.min(1.6),
+            throb: THROB * ear.surge.min(1.5) * (1.0 - self.reversal),
+        }
+    }
+
+    fn wall(&self) -> Vec3 {
+        let wide = (VIEW_HALF * self.aspect - 0.55).clamp(1.0, 3.3);
+        Vec3::new(wide, VIEW_HALF - 0.5, 1.25)
+    }
+
+    /// Groups touching drops into globs and finds each glob's center of mass.
+    fn label(&mut self) {
         let count = self.motes.len();
-        let mut accel = vec![Vec2::default(); count];
+        let mut roots: Vec<usize> = (0..count).collect();
         for left in 0..count {
             for right in (left + 1)..count {
-                let (on_left, on_right) = pair_force(
-                    self.motes[left].position,
-                    self.motes[right].position,
-                    self.pole,
-                    self.aspect,
-                );
-                accel[left] = accel[left].add(on_left);
-                accel[right] = accel[right].add(on_right);
+                let span = self.radius_of(&self.motes[left]) + self.radius_of(&self.motes[right]);
+                let dist = self.motes[left].position.sub(self.motes[right].position).length();
+                if dist < span * LINK {
+                    join(&mut roots, left, right);
+                }
             }
         }
-        let high = high_energy(frame);
-        for (index, mote) in self.motes.iter().enumerate() {
-            accel[index] = accel[index].add(field_force(
-                mote.position,
-                index,
-                self.pole,
-                self.aspect,
-                self.pull * motion,
-                high * motion,
-                self.time,
-            ));
+        let mut slots = vec![usize::MAX; count];
+        let mut sums: Vec<(Vec3, f32, usize)> = Vec::new();
+        for index in 0..count {
+            let root = find(&mut roots, index);
+            if slots[root] == usize::MAX {
+                slots[root] = sums.len();
+                sums.push((Vec3::default(), 0.0, 0));
+            }
+            let slot = slots[root];
+            let radius = self.radius_of(&self.motes[index]);
+            let volume = radius * radius * radius;
+            let sum = &mut sums[slot];
+            sum.0 = sum.0.add(self.motes[index].position.scale(volume));
+            sum.1 += volume;
+            sum.2 += 1;
+            self.motes[index].glob = slot;
         }
-        accel
+        self.globs = sums
+            .into_iter()
+            .map(|(weighted, volume, members)| Glob {
+                center: if volume > 0.0 { weighted.scale(1.0 / volume) } else { weighted },
+                reach: volume.cbrt() * 1.05,
+                members,
+            })
+            .collect();
     }
 
-    fn consider_pole(&mut self) {
-        if self.motes.is_empty() {
-            return;
-        }
-        match self.pole {
-            Pole::Center if self.center_fraction() >= FLIP_AT => self.pole = Pole::Edges,
-            Pole::Edges if self.edge_fraction() >= FLIP_AT => self.pole = Pole::Center,
-            Pole::Center | Pole::Edges => {}
-        }
-    }
-
-    fn center_fraction(&self) -> f32 {
-        let gathered =
-            self.motes.iter().filter(|mote| mote.position.length() <= CENTER_REACH).count();
-        share(gathered, self.motes.len())
-    }
-
-    fn edge_fraction(&self) -> f32 {
-        let aspect = self.aspect;
-        let gathered = self
-            .motes
-            .iter()
-            .filter(|mote| edge_distance(mote.position, aspect) <= EDGE_REACH)
-            .count();
-        share(gathered, self.motes.len())
-    }
-}
-
-fn pair_force(left: Vec2, right: Vec2, pole: Pole, aspect: f32) -> (Vec2, Vec2) {
-    let delta = right.sub(left);
-    let dist = delta.length();
-    if !(1.0e-4..STRING_REACH).contains(&dist) {
-        return (Vec2::default(), Vec2::default());
-    }
-    let dir = delta.scale(1.0 / dist);
-    let field = field_dir(left.add(right).scale(0.5), pole, aspect);
-    let align = dir.dot(field).abs();
-    let mut magnitude = 0.0;
-    if align > 0.72 {
-        magnitude += 8.0 * (dist - CHAIN_REST) / STRING_REACH;
-    }
-    if align < 0.55 && dist < SIDE_REACH {
-        magnitude -= 5.0 * (1.0 - dist / SIDE_REACH);
-    }
-    if dist < CHAIN_REST {
-        magnitude -= 4.0 * (CHAIN_REST - dist) / CHAIN_REST;
-    }
-    let force = dir.scale(magnitude);
-    (force, force.scale(-1.0))
-}
-
-fn field_force(
-    position: Vec2,
-    index: usize,
-    pole: Pole,
-    aspect: f32,
-    pull: f32,
-    high: f32,
-    time: f32,
-) -> Vec2 {
-    let toward = field_dir(position, pole, aspect);
-    let mut accel = toward.scale(1.25 * pull);
-    if pole == Pole::Center {
-        let gap = edge_distance(position, aspect);
-        if gap < WALL {
-            let wet = 1.0 - gap / WALL;
-            let hold = nearest_edge(position, aspect).sub(position).normalize_or_zero();
-            accel = accel.add(hold.scale(wet * wet * 0.9));
-            // The long edges shed toward the corners, so the middle of the top and
-            // bottom does not collect the whole film.
-            let edge = edge_index(position, aspect);
-            if edge == 0 || edge == 2 {
-                let away = if position.x >= 0.0 { 1.0 } else { -1.0 };
-                accel = accel.add(Vec2::new(away * wet * 0.45, 0.0));
+    /// Joined drops share a hue. The Color slider drifts every hue.
+    fn paint(&mut self, dt: f32) {
+        let mut samples: Vec<Vec<(f32, f32)>> = vec![Vec::new(); self.globs.len()];
+        for mote in &self.motes {
+            if let Some(list) = samples.get_mut(mote.glob) {
+                let volume = mote.base * mote.base * mote.base * mote.presence;
+                list.push((mote.hue, volume));
             }
         }
-    }
-    let shiver = (time * (1.4 + high * 2.2) + f32_usize(index) * 0.73).sin();
-    accel.add(toward.perp().scale(shiver * high * 0.22))
-}
-
-fn field_dir(position: Vec2, pole: Pole, aspect: f32) -> Vec2 {
-    match pole {
-        Pole::Center => position.scale(-1.0).normalize_or_zero(),
-        Pole::Edges => nearest_edge(position, aspect).sub(position).normalize_or_zero(),
-    }
-}
-
-fn pull_axis(position: Vec2, pole: Pole, aspect: f32) -> Vec2 {
-    let axis = field_dir(position, pole, aspect);
-    if axis.length() > 1.0e-4 { axis } else { Vec2::new(0.0, 1.0) }
-}
-
-fn nearest_edge(position: Vec2, aspect: f32) -> Vec2 {
-    let left = position.x + aspect;
-    let right = aspect - position.x;
-    let bottom = position.y + 1.0;
-    let top = 1.0 - position.y;
-    let y = position.y.clamp(-1.0, 1.0);
-    let x = position.x.clamp(-aspect, aspect);
-    if left <= right && left <= bottom && left <= top {
-        Vec2::new(-aspect, y)
-    } else if right <= bottom && right <= top {
-        Vec2::new(aspect, y)
-    } else if bottom <= top {
-        Vec2::new(x, -1.0)
-    } else {
-        Vec2::new(x, 1.0)
+        let means: Vec<Option<f32>> = samples.iter().map(|list| mean_hue(list)).collect();
+        let blend = ease(dt, MIX_SECS);
+        let drift = dt * self.color * (0.04 + self.ear.centroid * 0.12);
+        for mote in &mut self.motes {
+            if let Some(Some(mean)) = means.get(mote.glob) {
+                mote.hue = mix_hue(mote.hue, *mean, blend);
+            }
+            mote.hue = (mote.hue + drift).rem_euclid(1.0);
+        }
     }
 }
 
-fn edge_distance(position: Vec2, aspect: f32) -> f32 {
-    let dx = aspect - position.x.abs();
-    let dy = 1.0 - position.y.abs();
-    dx.min(dy).max(0.0)
+#[derive(Clone, Copy)]
+struct Field {
+    core: f32,
+    swirl: f32,
+    throb: f32,
 }
 
-/// `0` bottom, `1` right, `2` top, `3` left. Same order as [`edge_quota`].
-fn edge_index(position: Vec2, aspect: f32) -> usize {
-    let left = position.x + aspect;
-    let right = aspect - position.x;
-    let bottom = position.y + 1.0;
-    let top = 1.0 - position.y;
-    if left <= right && left <= bottom && left <= top {
-        3
-    } else if right <= bottom && right <= top {
-        1
-    } else if bottom <= top {
-        0
-    } else {
-        2
+/// Pressure inside the rest spacing, cohesion out to the reach, then nothing.
+/// Positive pulls the pair together. `hold` scales the cohesion only.
+fn pair_force(dist: f32, span: f32, hold: f32) -> f32 {
+    let rest = span * REST;
+    if dist < rest {
+        return -STIFF * (rest - dist) / span;
+    }
+    let reach = span * REACH;
+    let x = ((dist - rest) / (reach - rest)).clamp(0.0, 1.0);
+    COHESION * hold * x * (1.0 - x) * (1.0 - x) * 6.75
+}
+
+fn field_accel(position: Vec3, glob: Glob, poles: &[Pole; 3], field: Field) -> Vec3 {
+    let mut accel = position.scale(-field.core);
+    let around = Vec3::new(0.0, 1.0, 0.0).cross(position);
+    accel = accel.add(around.scale(field.swirl));
+    for pole in poles {
+        let delta = pole.position.sub(position);
+        let dist = delta.length();
+        let falloff = 1.0 / (1.0 + dist * dist * 1.5);
+        accel = accel.add(delta.normalize_or_zero().scale(POLE * pole.strength * falloff));
+    }
+    let outward = position.sub(glob.center);
+    let reach = glob.reach.max(0.05);
+    accel.add(outward.normalize_or_zero().scale(field.throb * (outward.length() / reach).min(1.5)))
+}
+
+/// Keeps a drop inside the ellipsoid `wall` and bounces it off the inside.
+fn bounce(mote: &mut Mote, radius: f32, wall: Vec3) {
+    let axes = Vec3::new(
+        (wall.x - radius).max(0.2),
+        (wall.y - radius).max(0.2),
+        (wall.z - radius).max(0.2),
+    );
+    let p = mote.position;
+    let scaled = Vec3::new(p.x / axes.x, p.y / axes.y, p.z / axes.z);
+    let reach = scaled.length();
+    if reach <= 1.0 {
+        return;
+    }
+    mote.position = p.scale(1.0 / reach);
+    let normal =
+        Vec3::new(p.x / (axes.x * axes.x), p.y / (axes.y * axes.y), p.z / (axes.z * axes.z))
+            .normalize_or_zero();
+    let outward = mote.velocity.dot(normal);
+    if outward > 0.0 {
+        mote.velocity = mote.velocity.sub(normal.scale(outward * 1.7));
     }
 }
 
-#[cfg(test)]
-fn near_corner(position: Vec2, aspect: f32) -> bool {
-    let dx = aspect - position.x.abs();
-    let dy = 1.0 - position.y.abs();
-    dx < 0.38 && dy < 0.38
+/// Eye position for a slow sway in front of the fluid.
+///
+/// `time` is fluid time, so a frozen fluid keeps the same eye.
+#[must_use]
+pub fn camera_eye(time: f32) -> Vec3 {
+    let yaw = (time * 0.045).sin() * 0.38;
+    let elevation = 0.16 + (time * 0.031).sin() * 0.06;
+    let horizontal = CAMERA_DISTANCE * elevation.cos();
+    Vec3::new(yaw.sin() * horizontal, CAMERA_DISTANCE * elevation.sin(), yaw.cos() * horizontal)
 }
 
-#[cfg(test)]
-fn long_edge_middle(position: Vec2, aspect: f32) -> bool {
-    let edge = edge_index(position, aspect);
-    (edge == 0 || edge == 2) && position.x.abs() < aspect * 0.28
-}
-
-fn contain(position: Vec2, aspect: f32) -> Vec2 {
-    Vec2::new(position.x.clamp(-aspect, aspect), position.y.clamp(-1.0, 1.0))
-}
-
-fn mote_on_edge(index: usize, count: usize, aspect: f32) -> Mote {
-    let quota = edge_quota(count.max(1));
-    let mut cursor = index;
-    let mut edge = 0;
-    while edge < 3 && cursor >= quota[edge] {
-        cursor -= quota[edge];
-        edge += 1;
-    }
-    let span = quota[edge].max(1);
-    let u = (f32_usize(cursor) + 0.5) / f32_usize(span);
-    let shaped = bias_toward_ends(u);
-    let jitter = (unit_from(u32_from(index), 1) - 0.5) * 0.025;
-    let along = (shaped + jitter).clamp(0.015, 0.985);
-    let point = point_on_side(edge, along, aspect);
-    let inward = point.scale(-1.0).normalize_or_zero();
-    let inset = 0.012 + unit_from(u32_from(index), 2) * 0.06;
+/// A drop of a ball packed at the center.
+fn packed(index: usize, count: usize, scale: f32, palette: f32) -> Mote {
+    let base = drop_base(index);
+    let ball = DROP_RADIUS * scale * f32_usize(count).cbrt() * 0.62;
+    let depth = ((f32_usize(index) + 0.5) / f32_usize(count.max(1))).cbrt();
+    let dir = fibonacci(index, count);
     Mote {
-        position: point.add(inward.scale(inset)),
-        velocity: Vec2::default(),
-        hue: glob_hue(edge, along),
+        position: dir.scale(ball * depth),
+        velocity: Vec3::default(),
+        base,
+        hue: (palette + dir.x * 0.08 + dir.y * 0.05).rem_euclid(1.0),
+        presence: 1.0,
+        glob: 0,
+        piece: 0,
     }
 }
 
-/// Bottom and top take a smaller share than their length. The short sides and
-/// the corners keep enough fluid to read on a wide frame.
-fn edge_quota(count: usize) -> [usize; 4] {
-    let long = count * 28 / 100;
-    let rest = count - long * 2;
-    let right = rest / 2;
-    [long, right, long, rest - right]
+fn drop_base(index: usize) -> f32 {
+    DROP_RADIUS * (0.78 + 0.44 * unit_from(u32_from(index), 29))
 }
 
-fn bias_toward_ends(unit: f32) -> f32 {
-    let x = (unit - 0.5) * 2.0;
-    let curved = x.signum() * x.abs().powf(0.5);
-    (curved + 1.0) * 0.5
+fn fibonacci(index: usize, count: usize) -> Vec3 {
+    let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    let n = f32_usize(count.max(1));
+    let i = f32_usize(index);
+    let y = 1.0 - 2.0 * (i + 0.5) / n;
+    let ring = (1.0 - y * y).max(0.0).sqrt();
+    let angle = golden * i;
+    Vec3::new(angle.cos() * ring, y, angle.sin() * ring)
 }
 
-fn point_on_side(edge: usize, along: f32, aspect: f32) -> Vec2 {
-    let x = -aspect + along * aspect * 2.0;
-    let y = -1.0 + along * 2.0;
-    match edge {
-        0 => Vec2::new(x, -1.0),
-        1 => Vec2::new(aspect, y),
-        2 => Vec2::new(x, 1.0),
-        _ => Vec2::new(-aspect, y),
-    }
+fn sphere_point(bits: u32, salt: u32) -> Vec3 {
+    let along = unit_from(bits, salt) * std::f32::consts::TAU;
+    let height = unit_from(bits, salt.wrapping_add(3)) * 2.0 - 1.0;
+    let ring = (1.0 - height * height).max(0.0).sqrt();
+    Vec3::new(along.cos() * ring, height, along.sin() * ring)
 }
 
-fn glob_hue(edge: usize, along: f32) -> f32 {
-    let slot = (along * 6.0).floor();
-    (f32_usize(edge) * 0.27 + slot * 0.17).rem_euclid(1.0)
-}
-
-fn drive(frame: &FeatureFrame) -> f32 {
-    let low = low_energy(frame);
-    0.42 + low * 0.8 + positive(frame.loudness) * 2.2
-}
-
-fn low_energy(frame: &FeatureFrame) -> f32 {
-    positive(frame.bands.bass)
-        + positive(frame.bands.sub) * 0.55
-        + positive(frame.bands.low_mid) * 0.3
-}
-
-fn high_energy(frame: &FeatureFrame) -> f32 {
-    positive(frame.bands.air) + positive(frame.bands.high_mid) * 0.45
-}
-
-fn onset_sum(frame: &FeatureFrame) -> f32 {
-    let onset = &frame.onset;
-    positive(onset.sub)
-        + positive(onset.bass)
-        + positive(onset.low_mid)
-        + positive(onset.mid)
-        + positive(onset.high_mid)
-        + positive(onset.air)
-}
-
-/// A few seconds of sweep, then a longer quiet stretch, even when the room is silent.
-fn quiet_wave(time: f32) -> f32 {
-    let cycle = (time * 0.07).rem_euclid(1.0);
-    if cycle < 0.2 { (cycle / 0.2 * std::f32::consts::PI).sin() } else { 0.0 }
-}
-
-fn shown_hue(mote: &Mote, time: f32, wash: f32, turn: f32) -> f32 {
-    let phase = mote.position.x * 0.55 + mote.position.y * 0.35;
-    let travel = time * (0.35 + wash * 0.5);
-    let band = ((phase - travel) * 2.2).sin().max(0.0);
-    let sweep = (0.62 + time * 0.02 + phase * 0.08).rem_euclid(1.0);
-    let mixed = mix_hue(mote.hue, sweep, (wash * band).min(1.0));
-    (mixed + turn).rem_euclid(1.0)
-}
-
-/// Blends two hues. Exact opposites travel through green, so yellow and blue
-/// meet as green instead of cancelling.
-fn mix_hue(from: f32, to: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let mut delta = (to - from).rem_euclid(1.0);
-    if delta > 0.5 {
-        delta -= 1.0;
-    }
-    if (delta.abs() - 0.5).abs() < 1.0e-4 {
-        let forward = circular_distance((from + 0.25).rem_euclid(1.0), 1.0 / 3.0);
-        let back = circular_distance((from - 0.25).rem_euclid(1.0), 1.0 / 3.0);
-        delta = if forward <= back { 0.5 } else { -0.5 };
-    }
-    (from + delta * t).rem_euclid(1.0)
-}
-
-fn circular_distance(from: f32, to: f32) -> f32 {
-    let delta = (from - to).abs().rem_euclid(1.0);
-    delta.min(1.0 - delta)
-}
-
-/// Mixes hues of touching droplets and reports which droplets are in a glob.
-fn diffuse_hues(motes: &mut [Mote], dt: f32) -> Vec<bool> {
-    let count = motes.len();
-    let mut hues: Vec<f32> = motes.iter().map(|mote| mote.hue).collect();
-    let mut touching = vec![false; count];
-    for left in 0..count {
-        for right in (left + 1)..count {
-            let dist = motes[left].position.sub(motes[right].position).length();
-            if dist >= COMBINE {
-                continue;
-            }
-            touching[left] = true;
-            touching[right] = true;
-            let t = ((1.0 - dist / COMBINE) * dt * 7.0).min(0.4);
-            let blended = mix_hue(hues[left], hues[right], 0.5);
-            hues[left] = mix_hue(hues[left], blended, t);
-            hues[right] = mix_hue(hues[right], blended, t);
+fn nearest(directions: &[Vec3], toward: Vec3) -> usize {
+    let mut best = 0;
+    let mut score = f32::MIN;
+    for (index, dir) in directions.iter().enumerate() {
+        let here = dir.dot(toward);
+        if here > score {
+            score = here;
+            best = index;
         }
     }
-    for (mote, hue) in motes.iter_mut().zip(hues) {
-        mote.hue = hue;
-    }
-    touching
+    best
 }
 
-fn hsv(hue: f32, sat: f32, value: f32) -> [f32; 3] {
-    let sector = hue.rem_euclid(1.0) * 6.0;
-    let whole = sector.floor();
-    let frac = sector - whole;
-    let down = value * (1.0 - sat);
-    let fade = value * (1.0 - sat * frac);
-    let rise = value * (1.0 - sat * (1.0 - frac));
-    if whole < 1.0 {
-        [value, rise, down]
-    } else if whole < 2.0 {
-        [fade, value, down]
-    } else if whole < 3.0 {
-        [down, value, rise]
-    } else if whole < 4.0 {
-        [down, fade, value]
-    } else if whole < 5.0 {
-        [rise, down, value]
-    } else {
-        [value, down, fade]
+fn find(roots: &mut [usize], index: usize) -> usize {
+    let mut root = index;
+    while roots[root] != root {
+        root = roots[root];
     }
+    let mut walk = index;
+    while roots[walk] != root {
+        let next = roots[walk];
+        roots[walk] = root;
+        walk = next;
+    }
+    root
+}
+
+fn join(roots: &mut [usize], left: usize, right: usize) {
+    let a = find(roots, left);
+    let b = find(roots, right);
+    if a != b {
+        roots[a.max(b)] = a.min(b);
+    }
+}
+
+fn substeps(dt: f32) -> usize {
+    usize_from_f32((dt / SUBSTEP).ceil()).clamp(1, 12)
+}
+
+fn ease(dt: f32, tau: f32) -> f32 {
+    1.0 - (-dt / tau.max(1.0e-4)).exp()
+}
+
+fn size_scale(size: f32) -> f32 {
+    let size = if size.is_finite() { size.clamp(0.0, 2.0) } else { 1.0 };
+    0.55 + 0.45 * size
 }
 
 fn drop_count(particles: f32) -> usize {
     let scaled = if particles.is_finite() { particles.clamp(0.0, 2.0) } else { 0.0 };
-    let rounded = (scaled * BASE_DROPS).round().clamp(0.0, f32_usize(MAX_DROPS));
-    if rounded < 0.5 { 0 } else { usize_from_f32(rounded) }
-}
-
-fn share(gathered: usize, total: usize) -> f32 {
-    if total == 0 { 0.0 } else { f32_usize(gathered) / f32_usize(total) }
-}
-
-fn safe_aspect(aspect: f32) -> f32 {
-    if aspect.is_finite() && aspect > 0.2 { aspect } else { ASPECT_DEFAULT }
+    let rounded = (scaled * BASE_DROPS).round();
+    if rounded < 0.5 { 0 } else { usize_from_f32(rounded).min(MAX_DROPS) }
 }
 
 fn positive(value: f32) -> f32 {
@@ -645,324 +796,178 @@ fn unit_from(bits: u32, lane: u32) -> f32 {
     (mixed >> 8) as f32 / 16_777_216.0
 }
 
-#[allow(clippy::cast_possible_truncation)]
-fn floor_i32(value: f32) -> i32 {
-    value.floor() as i32
-}
-
-#[allow(clippy::cast_sign_loss)]
-fn cell_id(position: Vec2) -> u32 {
-    let x = floor_i32(position.x * 3.5);
-    let y = floor_i32(position.y * 3.5);
-    (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA6B)
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn wave_slot(time: f32) -> u32 {
-    if time <= 0.0 { 0 } else { (time * 0.12) as u32 }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CENTER_REACH, EDGE_REACH, FerroSim, Look, Mote, Pole};
-    use crate::vec2::Vec2;
+    use super::{FerroSim, Look, Vec3};
     use aether_analysis::{Bands, FeatureFrame};
 
-    fn bass() -> FeatureFrame {
+    const DT: f32 = 1.0 / 60.0;
+    const ASPECT: f32 = 16.0 / 9.0;
+
+    fn quiet() -> FeatureFrame {
+        FeatureFrame::default()
+    }
+
+    fn steady() -> FeatureFrame {
         FeatureFrame {
-            bands: Bands { bass: 1.0, sub: 0.7, ..Bands::default() },
-            loudness: 0.3,
+            bands: Bands { sub: 0.4, bass: 0.6, low_mid: 0.3, mid: 0.4, high_mid: 0.2, air: 0.1 },
+            loudness: 0.03,
+            centroid: 0.3,
             ..FeatureFrame::default()
         }
     }
 
-    fn mean_radius(sim: &FerroSim) -> f32 {
-        let count = sim.motes.len();
-        assert!(count > 0);
-        sim.motes.iter().map(|mote| mote.position.length()).sum::<f32>() / super::f32_usize(count)
+    fn hit() -> FeatureFrame {
+        FeatureFrame { onset: Bands { sub: 0.8, bass: 1.0, ..Bands::default() }, ..steady() }
     }
 
-    fn run(frame: &FeatureFrame, look: Look, steps: usize) -> FerroSim {
-        let mut sim = FerroSim::new();
-        sim.resize(super::drop_count(look.particles), sim.aspect);
+    fn run(sim: &mut FerroSim, frame: &FeatureFrame, look: Look, steps: usize) {
         for _ in 0..steps {
-            sim.step(frame, look, 1.0 / 60.0, sim.aspect);
+            sim.step(frame, look, DT, ASPECT);
         }
-        sim
     }
 
-    fn placed(x: f32, y: f32, hue: f32) -> Mote {
-        Mote { position: Vec2::new(x, y), velocity: Vec2::default(), hue }
+    fn big_globs(sim: &FerroSim) -> usize {
+        sim.globs.iter().filter(|glob| glob.members >= 2).count()
     }
 
-    fn nearest_edge_share(sim: &FerroSim, edge: usize) -> f32 {
-        let aspect = sim.aspect;
-        let count = sim
-            .motes
+    #[test]
+    fn it_starts_as_one_glob() {
+        let mut sim = FerroSim::new();
+        run(&mut sim, &quiet(), Look::default(), 60);
+        assert_eq!(sim.globs.len(), 1, "{}", sim.globs.len());
+        assert_eq!(sim.snapshot().drops.len(), 28);
+    }
+
+    #[test]
+    fn an_accented_hit_tears_the_glob_and_silence_rejoins_it() {
+        let mut sim = FerroSim::new();
+        let look = Look::default();
+        run(&mut sim, &steady(), look, 120);
+        sim.step(&hit(), look, DT, ASPECT);
+        run(&mut sim, &steady(), look, 30);
+        assert!(big_globs(&sim) >= 2, "pieces {}", sim.globs.len());
+        run(&mut sim, &quiet(), look, 60 * 12);
+        assert!(sim.globs.len() <= 2, "still apart {}", sim.globs.len());
+    }
+
+    #[test]
+    fn pieces_take_different_hues_and_mix_when_they_join() {
+        let mut sim = FerroSim::new();
+        let look = Look::default();
+        run(&mut sim, &quiet(), look, 200);
+        let before = spread(&sim);
+        sim.step(&hit(), look, DT, ASPECT);
+        run(&mut sim, &quiet(), look, 20);
+        let torn = spread(&sim);
+        assert!(torn > before + 0.05, "torn {torn} before {before}");
+        run(&mut sim, &quiet(), look, 60 * 14);
+        let joined = spread(&sim);
+        assert!(joined < torn * 0.5, "joined {joined} torn {torn}");
+    }
+
+    fn spread(sim: &FerroSim) -> f32 {
+        let first = sim.motes[0].hue;
+        sim.motes
             .iter()
-            .filter(|mote| super::edge_index(mote.position, aspect) == edge)
-            .count();
-        super::share(count, sim.motes.len())
-    }
-
-    #[test]
-    fn the_fluid_starts_on_the_edges_with_the_center_armed() {
-        let sim = FerroSim::new();
-        assert_eq!(sim.pole, Pole::Center);
-        assert!(sim.edge_fraction() > 0.95, "{}", sim.edge_fraction());
-        assert!(sim.center_fraction() < 0.05, "{}", sim.center_fraction());
-    }
-
-    #[test]
-    fn corners_and_side_edges_start_with_real_shares() {
-        let sim = FerroSim::new();
-        let aspect = sim.aspect;
-        assert!(nearest_edge_share(&sim, 1) > 0.16, "right {}", nearest_edge_share(&sim, 1));
-        assert!(nearest_edge_share(&sim, 3) > 0.16, "left {}", nearest_edge_share(&sim, 3));
-        let corners =
-            sim.motes.iter().filter(|mote| super::near_corner(mote.position, aspect)).count();
-        let middle =
-            sim.motes.iter().filter(|mote| super::long_edge_middle(mote.position, aspect)).count();
-        assert!(corners * 4 > sim.motes.len(), "corners {corners}");
-        assert!(middle < corners, "middle {middle} corners {corners}");
-    }
-
-    #[test]
-    fn globs_start_on_different_hues() {
-        let sim = FerroSim::new();
-        let mut bins = [0_u32; 8];
-        for mote in &sim.motes {
-            let bin = usize_bin(mote.hue);
-            bins[bin] += 1;
-        }
-        let used = bins.iter().filter(|count| **count > 0).count();
-        assert!(used >= 6, "{bins:?}");
-    }
-
-    #[test]
-    fn a_zero_particle_slider_clears_the_fluid() {
-        let shot = run(&bass(), Look { particles: 0.0, ..Look::default() }, 5);
-        assert!(shot.snapshot().beads.is_empty());
-    }
-
-    #[test]
-    fn motion_zero_holds_every_droplet() {
-        let look = Look { particles: 0.1, ..Look::default() };
-        let mut sim = FerroSim::new();
-        sim.step(&bass(), look, 1.0 / 60.0, sim.aspect);
-        let held: Vec<Vec2> = sim.motes.iter().map(|mote| mote.position).collect();
-        let hues: Vec<f32> = sim.motes.iter().map(|mote| mote.hue).collect();
-        for _ in 0..30 {
-            sim.step(&bass(), Look { motion: 0.0, ..look }, 1.0 / 60.0, sim.aspect);
-        }
-        for (before, mote) in held.iter().zip(&sim.motes) {
-            let delta = (before.x - mote.position.x).abs() + (before.y - mote.position.y).abs();
-            assert!(delta < 1.0e-5, "{delta}");
-        }
-        for (before, mote) in hues.iter().zip(&sim.motes) {
-            assert!((before - mote.hue).abs() < 1.0e-5, "{}", mote.hue);
-        }
-    }
-
-    #[test]
-    fn a_louder_low_end_pulls_inward_faster() {
-        let look = Look { particles: 0.1, ..Look::default() };
-        let quiet = FeatureFrame {
-            bands: Bands { bass: 0.05, ..Bands::default() },
-            loudness: 0.01,
-            ..FeatureFrame::default()
-        };
-        let soft = mean_radius(&run(&quiet, look, 150));
-        let hard = mean_radius(&run(&bass(), look, 150));
-        assert!(hard < soft - 0.02, "hard {hard} soft {soft}");
-    }
-
-    #[test]
-    fn silence_still_moves_and_a_small_sound_moves_more() {
-        let look = Look { particles: 0.1, ..Look::default() };
-        let still = mean_radius(&run(&FeatureFrame::default(), look, 180));
-        let start = mean_radius(&FerroSim::new());
-        assert!(still < start - 0.01, "still {still} start {start}");
-        let tiny = FeatureFrame {
-            bands: Bands { bass: 0.15, ..Bands::default() },
-            ..FeatureFrame::default()
-        };
-        let nudged = mean_radius(&run(&tiny, look, 180));
-        assert!(nudged < still, "nudged {nudged} still {still}");
-    }
-
-    #[test]
-    fn a_radial_pair_stays_tied_while_a_side_pair_splits() {
-        let mut sim = FerroSim::new();
-        sim.motes = vec![
-            placed(0.0, 0.97, 0.1),
-            placed(0.018, 0.97, 0.15),
-            placed(1.1, 0.97, 0.4),
-            placed(1.1, 0.91, 0.45),
-        ];
-        let look = Look { particles: 4.0 / 480.0, ..Look::default() };
-        let side_before = (sim.motes[0].position.x - sim.motes[1].position.x).abs();
-        for _ in 0..40 {
-            sim.step(&FeatureFrame::default(), look, 1.0 / 60.0, sim.aspect);
-        }
-        let side_after = (sim.motes[0].position.x - sim.motes[1].position.x).abs();
-        let radial_after = (sim.motes[2].position.y - sim.motes[3].position.y).abs();
-        assert!(side_after > side_before + 0.015, "side {side_before} -> {side_after}");
-        assert!(radial_after < 0.12, "radial {radial_after}");
-    }
-
-    #[test]
-    fn lifted_droplets_line_up_with_the_pull() {
-        let look = Look { particles: 0.15, ..Look::default() };
-        let frame = FeatureFrame {
-            bands: Bands { bass: 0.35, ..Bands::default() },
-            loudness: 0.08,
-            ..FeatureFrame::default()
-        };
-        let sim = run(&frame, look, 140);
-        let mut radial = 0;
-        let mut sideways = 0;
-        for (index, mote) in sim.motes.iter().enumerate() {
-            let gap = super::edge_distance(mote.position, sim.aspect);
-            if gap < 0.1 || mote.position.length() < 0.35 {
-                continue;
-            }
-            let field = super::field_dir(mote.position, sim.pole, sim.aspect);
-            let mut best = 1.0_f32;
-            let mut align = 0.0_f32;
-            for (other_index, other) in sim.motes.iter().enumerate() {
-                if other_index == index {
-                    continue;
-                }
-                let delta = other.position.sub(mote.position);
-                let dist = delta.length();
-                if dist < best && dist > 1.0e-4 {
-                    best = dist;
-                    align = delta.normalize_or_zero().dot(field).abs();
-                }
-            }
-            if best > 0.18 {
-                continue;
-            }
-            if align > 0.65 {
-                radial += 1;
-            } else {
-                sideways += 1;
-            }
-        }
-        assert!(radial > sideways, "radial {radial} sideways {sideways}");
-    }
-
-    #[test]
-    fn yellow_and_blue_make_green() {
-        let hue = super::mix_hue(1.0 / 6.0, 2.0 / 3.0, 0.5);
-        let rgb = super::hsv(hue, 0.85, 1.0);
-        assert!(rgb[1] > rgb[0] + 0.25, "{rgb:?} hue {hue}");
-        assert!(rgb[1] > rgb[2], "{rgb:?}");
-    }
-
-    #[test]
-    fn overlapping_yellow_and_blue_globs_mix() {
-        let mut sim = FerroSim::new();
-        sim.motes = vec![placed(0.3, 0.25, 1.0 / 6.0), placed(0.3, 0.26, 2.0 / 3.0)];
-        let look = Look { particles: 2.0 / 480.0, ..Look::default() };
-        for _ in 0..50 {
-            sim.step(&FeatureFrame::default(), look, 1.0 / 60.0, sim.aspect);
-        }
-        let rgb = super::hsv(sim.motes[0].hue, 0.85, 1.0);
-        assert!(rgb[1] > rgb[0] + 0.15, "{rgb:?} hue {}", sim.motes[0].hue);
-        assert!((sim.motes[0].hue - sim.motes[1].hue).abs() < 0.08);
-    }
-
-    #[test]
-    fn a_wave_shifts_color_and_then_recedes() {
-        let look = Look { particles: 8.0 / 480.0, ..Look::default() };
-        let mut sim = FerroSim::new();
-        sim.resize(8, sim.aspect);
-        let home = sim.snapshot().beads[0].color;
-        let hit = FeatureFrame {
-            onset: Bands { bass: 0.9, mid: 0.7, ..Bands::default() },
-            ..FeatureFrame::default()
-        };
-        let mut shifted = 0.0_f32;
-        for _ in 0..90 {
-            sim.step(&hit, look, 1.0 / 60.0, sim.aspect);
-            let color = sim.snapshot().beads[0].color;
-            let delta = (color[0] - home[0]).abs()
-                + (color[1] - home[1]).abs()
-                + (color[2] - home[2]).abs();
-            shifted = shifted.max(delta);
-        }
-        assert!(sim.wash > 0.45, "wash {}", sim.wash);
-        assert!(shifted > 0.15, "shift {shifted}");
-        for _ in 0..220 {
-            sim.step(&FeatureFrame::default(), look, 1.0 / 60.0, sim.aspect);
-        }
-        assert!(sim.wash < 0.35, "wash {}", sim.wash);
-        // The onset gathered these into one glob, so the mix is one color.
-        // Freed droplets, held apart, take on new colors of their own.
-        let look = Look { particles: 5.0 / 480.0, ..Look::default() };
-        sim.motes = vec![
-            placed(-1.4, -0.75, 0.2),
-            placed(1.4, -0.75, 0.2),
-            placed(-1.4, 0.75, 0.2),
-            placed(1.4, 0.75, 0.2),
-            placed(0.0, 0.0, 0.2),
-        ];
-        for _ in 0..120 {
-            sim.step(&FeatureFrame::default(), look, 1.0 / 60.0, sim.aspect);
-        }
-        assert!(sim.wash < 0.45, "late wash {}", sim.wash);
-        let mut bins = [0_u32; 8];
-        for mote in &sim.motes {
-            bins[usize_bin(mote.hue)] += 1;
-        }
-        assert!(bins.iter().filter(|count| **count > 0).count() >= 2, "{bins:?}");
-    }
-
-    #[test]
-    fn a_full_center_hands_the_fluid_to_the_edges() {
-        let mut sim = FerroSim::new();
-        sim.motes =
-            (0..40).map(|index| placed(super::f32_usize(index) * 0.002, 0.0, 0.2)).collect();
-        assert!(sim.center_fraction() >= super::FLIP_AT);
-        sim.step(&bass(), Look::default(), 1.0 / 60.0, sim.aspect);
-        assert_eq!(sim.pole, Pole::Edges);
-    }
-
-    #[test]
-    fn full_edges_hand_the_fluid_to_the_center() {
-        let mut sim = FerroSim::new();
-        sim.pole = Pole::Edges;
-        let aspect = sim.aspect;
-        sim.motes = (0..40)
-            .map(|index| {
-                let x = -aspect + super::f32_usize(index) * (aspect * 2.0 / 40.0);
-                placed(x, -1.0, 0.4)
+            .map(|mote| {
+                let delta = (mote.hue - first).abs().rem_euclid(1.0);
+                delta.min(1.0 - delta)
             })
-            .collect();
-        assert!(sim.edge_fraction() >= super::FLIP_AT, "{}", sim.edge_fraction());
-        assert!(sim.motes.iter().all(|mote| mote.position.length() > CENTER_REACH));
-        sim.step(&bass(), Look::default(), 1.0 / 60.0, aspect);
-        assert_eq!(sim.pole, Pole::Center);
+            .fold(0.0, f32::max)
     }
 
     #[test]
-    fn restart_puts_the_fluid_back_on_the_edges() {
-        let mut sim = run(&bass(), Look { particles: 0.1, ..Look::default() }, 90);
-        sim.restart(sim.aspect);
-        assert_eq!(sim.pole, Pole::Center);
-        assert!(sim.edge_fraction() > 0.95, "{}", sim.edge_fraction());
-        assert!(
-            sim.motes
-                .iter()
-                .all(|mote| { super::edge_distance(mote.position, sim.aspect) <= EDGE_REACH })
-        );
+    fn a_soft_beat_only_wobbles() {
+        let mut sim = FerroSim::new();
+        let look = Look::default();
+        let tick = FeatureFrame { onset: Bands { bass: 0.05, ..Bands::default() }, ..steady() };
+        for _ in 0..240 {
+            sim.step(&tick, look, DT, ASPECT);
+        }
+        assert_eq!(big_globs(&sim), 1, "globs {}", sim.globs.len());
     }
 
-    fn usize_bin(hue: f32) -> usize {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let bin = (hue.rem_euclid(1.0) * 8.0).floor() as usize;
-        bin.min(7)
+    #[test]
+    fn motion_zero_freezes_the_fluid_and_its_colors() {
+        let mut sim = FerroSim::new();
+        run(&mut sim, &steady(), Look::default(), 30);
+        let before: Vec<(Vec3, f32)> =
+            sim.motes.iter().map(|mote| (mote.position, mote.hue)).collect();
+        let frozen = Look { motion: 0.0, color: 1.0, ..Look::default() };
+        run(&mut sim, &hit(), frozen, 30);
+        for ((position, hue), mote) in before.iter().zip(&sim.motes) {
+            assert!(position.sub(mote.position).length() < 1.0e-6);
+            assert!((hue - mote.hue).abs() < 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn particles_set_the_amount_of_fluid() {
+        let mut sim = FerroSim::new();
+        run(&mut sim, &quiet(), Look { particles: 0.0, ..Look::default() }, 2);
+        assert!(sim.snapshot().drops.is_empty());
+        run(&mut sim, &quiet(), Look { particles: 2.0, ..Look::default() }, 120);
+        assert_eq!(sim.snapshot().drops.len(), super::MAX_DROPS);
+        run(&mut sim, &quiet(), Look { particles: 0.5, ..Look::default() }, 120);
+        assert_eq!(sim.snapshot().drops.len(), 14);
+    }
+
+    #[test]
+    fn the_fluid_stays_in_view() {
+        let mut sim = FerroSim::new();
+        let look = Look::default();
+        for step in 0..900 {
+            let frame = if step % 40 == 0 { hit() } else { steady() };
+            sim.step(&frame, look, DT, ASPECT);
+            let wall = sim.wall();
+            for mote in &sim.motes {
+                let p = mote.position;
+                let e = (p.x / wall.x).powi(2) + (p.y / wall.y).powi(2) + (p.z / wall.z).powi(2);
+                assert!(e <= 1.0 + 1.0e-3, "escaped {p:?}");
+                assert!(mote.velocity.length().is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn louder_music_raises_taller_spikes() {
+        let mut calm = FerroSim::new();
+        let mut loud = FerroSim::new();
+        let look = Look::default();
+        run(&mut calm, &quiet(), look, 90);
+        let blast = FeatureFrame { loudness: 0.12, ..steady() };
+        run(&mut loud, &blast, look, 90);
+        let low = calm.snapshot().spikes.height;
+        let high = loud.snapshot().spikes.height;
+        assert!(high > low + 0.1, "loud {high} calm {low}");
+    }
+
+    #[test]
+    fn a_glob_center_is_its_center_of_mass() {
+        let mut sim = FerroSim::new();
+        run(&mut sim, &quiet(), Look::default(), 30);
+        let shot = sim.snapshot();
+        let mut sum = Vec3::default();
+        let mut volume = 0.0;
+        for drop in &shot.drops {
+            let v = drop.radius.powi(3);
+            sum = sum.add(drop.position.scale(v));
+            volume += v;
+        }
+        let center = sum.scale(1.0 / volume);
+        assert!(center.sub(shot.drops[0].center).length() < 1.0e-3);
+        assert!(shot.drops.iter().all(|drop| (drop.reach - shot.drops[0].reach).abs() < 1.0e-5));
+    }
+
+    #[test]
+    fn size_scales_the_drops() {
+        let mut small = FerroSim::new();
+        let mut large = FerroSim::new();
+        run(&mut small, &quiet(), Look { size: 0.0, ..Look::default() }, 200);
+        run(&mut large, &quiet(), Look { size: 2.0, ..Look::default() }, 200);
+        let a = small.snapshot().drops[0].radius;
+        let b = large.snapshot().drops[0].radius;
+        assert!(b > a * 2.0, "large {b} small {a}");
     }
 }

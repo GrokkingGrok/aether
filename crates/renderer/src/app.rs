@@ -24,7 +24,6 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::accrete_pass;
-use crate::ferro_mesh;
 use crate::ferro_pass;
 use crate::gpu::{Gpu, Picture};
 use crate::mesh::{self, Scene};
@@ -213,7 +212,7 @@ impl App {
         let frame = picture_emphasis(self.settings.emphasis).apply(self.latest);
         let (string_look, nebula_look, ferro_look, accrete_look) = picture_look(&self.settings);
         if self.settings.effect == EffectId::Ferro && self.shown != EffectId::Ferro {
-            self.ferro.restart(self.aspect);
+            self.ferro.restart();
         }
         self.shown = self.settings.effect;
         self.string.step(&frame, string_look, dt);
@@ -248,8 +247,7 @@ impl App {
             }
             EffectId::Ferro => {
                 let snapshot = self.ferro.snapshot();
-                let mesh = ferro_mesh::build(&snapshot);
-                let draw = ferro_pass::Draw { mesh: &mesh, glow: self.settings.glow };
+                let draw = ferro_pass::Draw { snapshot: &snapshot, glow: self.settings.glow };
                 let picture = Picture::Ferro(&draw);
                 device.draw(&picture, &paint.jobs, &paint.textures, paint.pixels_per_point);
             }
@@ -276,8 +274,13 @@ fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook, Accr
         symmetry: settings.symmetry,
         seed: nebula_seed(settings.nebula_seed),
     };
-    let ferro =
-        FerroLook { particles: settings.particles, color: settings.color, motion: settings.motion };
+    let ferro = FerroLook {
+        particles: settings.particles,
+        color: settings.color,
+        motion: settings.motion,
+        size: settings.size,
+        seed: nebula_seed(settings.nebula_seed),
+    };
     let accrete = AccreteLook {
         particles: settings.particles,
         color: settings.color,
@@ -290,7 +293,7 @@ fn picture_look(settings: &Settings) -> (StringLook, NebulaLook, FerroLook, Accr
     (string, nebula, ferro, accrete)
 }
 
-/// Width over height for the ferrofluid's screen rectangle.
+/// Width over height of the window. The ferrofluid's walls follow it.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 const fn frame_aspect(width: u32, height: u32) -> f32 {
     let tall = height as f32;

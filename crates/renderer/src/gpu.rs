@@ -18,7 +18,7 @@ pub(crate) enum Picture<'a> {
     String(&'a Scene<'a>),
     /// The nebulous fractal.
     Nebula(&'a Draw<'a>),
-    /// Ferrofluid on the screen edges and a hidden center magnet.
+    /// Globs of ferrofluid moved by an imaginary field.
     Ferro(&'a FerroDraw<'a>),
     /// A body that grows limbs and resorbs them.
     Accrete(&'a AccreteDraw<'a>),

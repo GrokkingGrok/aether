@@ -23,7 +23,7 @@ pub enum EffectId {
     String,
     /// The nebulous fractal: smoke that pours and thins with the sound, plus gas.
     Nebula,
-    /// Ferrofluid gathered by the screen edges and a hidden center magnet.
+    /// Globs of ferrofluid in a field the music drives. Hits tear them apart.
     Ferro,
     /// A body that grows limbs and resorbs them.
     Accrete,
@@ -147,28 +147,30 @@ pub struct Settings {
     pub particles: f32,
     /// On the string, a hue offset in turns.
     /// On the nebula, how fast the color drifts with the music.
-    /// On the ferrofluid, a turn of the glob palette. `0` leaves each glob's
-    /// own color. Globs mix when they combine.
+    /// On the ferrofluid, how fast glob hues drift with the music. `0` holds
+    /// each glob's color. Globs mix when they combine.
     /// On accrete, how fast limb hues drift. `0` holds each limb's color.
     /// Touching limbs mix. On the string and the nebula, `0` holds the
     /// sound's own color.
     #[serde(default = "default_hue")]
     pub color: f32,
-    /// Scales idle drift, the camera, the ferrofluid's pull, and accrete's flow.
+    /// Scales idle drift, the camera, the ferrofluid's flow, and accrete's flow.
     /// `0` holds the picture still.
     #[serde(default = "default_amount")]
     pub motion: f32,
     /// On accrete, the target average size of a main body. `0` is 10% of the
     /// screen height, `1` is the middle, and `2` is 75%. Loudness times the
-    /// pace of the onsets moves the body around that average. The string, the
-    /// nebula, and the ferrofluid ignore this.
+    /// pace of the onsets moves the body around that average. On the
+    /// ferrofluid, the size of the drops, from 55% at `0` to 145% at `2`.
+    /// The string and the nebula ignore this.
     #[serde(default = "default_amount")]
     pub size: f32,
     /// Folds the nebula and accrete across the middle. The string and the ferrofluid ignore this.
     #[serde(default)]
     pub symmetry: bool,
-    /// Starting seed for the nebula's drift and for accrete's flow.
-    /// The string and the ferrofluid ignore this. Range `0..=9999`.
+    /// Starting seed for the nebula's drift, accrete's flow, and the
+    /// ferrofluid's first color and tears. The string ignores this.
+    /// Range `0..=9999`.
     #[serde(default = "default_seed")]
     pub nebula_seed: i32,
     /// Whether the on-screen panel is visible. `S` toggles it.

@@ -34,7 +34,7 @@ export function resolveCommand(name) {
  *
  * Both output pipes are drained. Leaving either unread would fill the pipe
  * and stall the renderer. The Shell journal does not keep output the child
- * inherits. Stdout carries settings lines; the caller reads them with
+ * inherits. Stdout lines go to the journal; the caller reads them with
  * {@link RendererChild#onStdout}.
  *
  * @param {string} command

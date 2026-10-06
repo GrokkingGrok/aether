@@ -1,0 +1,19 @@
+[package]
+name = "aether-effect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "The contract every Aether effect implements, and their shared toolkit"
+
+[dependencies]
+aether-bands.workspace = true
+aether-drive.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

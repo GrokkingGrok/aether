@@ -1,0 +1,15 @@
+[package]
+name = "aether-drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Turns band levels and hits into the motion effects receive"
+
+[dependencies]
+aether-bands.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,0 @@
-# Lets wgpu/winit find Wayland and xkbcommon headers without a system -devel install.
-# `scripts/fetch-sysroot.sh` fills `.sysroot/`.
-
-[env]
-PKG_CONFIG_PATH = { value = ".sysroot/usr/lib64/pkgconfig", relative = true, force = true }
-PKG_CONFIG_SYSROOT_DIR = { value = ".sysroot", relative = true, force = true }

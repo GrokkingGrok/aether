@@ -1,7 +1,7 @@
 {
   "uuid": "aether@grokkinggrok",
   "name": "Aether",
-  "description": "Fullscreen audio visualizer on one display. The Aether row opens a quantum string or a nebula that follows the sound. A panel on the picture adjusts that view.",
+  "description": "Fullscreen music visualizer. The Aether row in the system menu opens an endless kaleidoscope that follows whatever is playing. The panel inside Aether holds its settings.",
   "shell-version": ["50"],
   "settings-schema": "org.gnome.shell.extensions.aether",
   "gettext-domain": "aether@grokkinggrok"

@@ -1,18 +1,76 @@
 # Aether
 
-Fullscreen audio visualizer for GNOME Shell 50. Click the system status area, then the Aether row, to open it on the primary display. Escape closes it, and choosing that row again closes it too. The glyph in the top bar does not start it. A panel on the left chooses the display and the response, and it shows the six frequency bands from the default PipeWire output. S hides that panel. The same controls are in the extension settings.
+Fullscreen music visualizer for GNOME Shell 50. The Aether row in the system
+menu opens it on the display you last chose. Escape closes it. Choosing that
+row again closes it too. The glyph in the top bar does not start it.
 
-The picture is a quantum string, a nebula, ferrofluid, or accrete. The string is a lit ribbon that bends, splits, bridges, and throws waves with the sound. The nebula is filamentary gas. It grows with the low end and thins when the highs rise. Mids move the folds. Ferrofluid is a glossy glob held in an imaginary field. Three poles orbit it, fed by the lows, mids, and highs, and draw spikes toward them. Loudness raises the spikes and stretches the glob along the field. Beats make it throb, and accented hits tear it into several globs that bounce off each other and the walls, then join again. Each piece takes its own hue, and globs mix their colors when they join. The color works like a relief map: it shifts the farther the surface is from the glob's center of mass, with faint contour lines. Accrete is a colony of lit bodies in the dark. Bass and sub bud new globs and suck the unsuccessful ones back in. Only some have the energy to break free on a given pulse, and a glob that gets free becomes a body that can grow smaller globs. Bodies merge when they meet and can separate again. Mids turn how the globs hang. Highs set how far they can travel. Size sets the average main body, from 10% of the screen height at 0 to 75% at 2. Loudness times the pace of the onsets moves that body around the average, and smaller globs stay in proportion. New globs grow out of the surface. Colors stay saturated, and the creases between globs stay dark so the surface still bubbles. Glow is bloom on all four. Particles scale the string. On the nebula they are a ceiling, and the music sets the rate and the speed. On the ferrofluid they are how much fluid there is, and Size sets its drops. On accrete they are the limit bass and sub can fill. Some nebula particles are born on a complementary color and ease back toward the color the body had when they appeared. Color is a hue offset on the string, the speed of the nebula's color, and hue drift on the ferrofluid and accrete. Mirror changes the nebula and accrete. Seed changes those and the ferrofluid. The extension starts the `aether` program. That program is installed to `~/.local/bin` and is not part of the extension directory.
+The picture is an endless kaleidoscope that zooms into itself and never
+repeats. Ten octave bands from the default PipeWire output steer it. A panel
+on the left shows those bands, how much the picture follows each one, and the
+feel and look of the current effect. S hides that panel. Settings live in
+`~/.config/aether/settings.toml` and are owned by the app. The GNOME extension
+is a launcher only.
+
+## The kaleidoscope
+
+A folding fractal, mirrored into 3–12 wedges, drawn in HDR with bloom and an
+AgX tone map. The zoom is seamless: one more fold is the same as one more
+zoom level, so it never runs out of precision.
+
+Hover a band pill to see what it does here:
+
+| Band | Role |
+| --- | --- |
+| 30 Hz | Surge: pushes the zoom forward; hits lunge into it |
+| 60 Hz | Pulse: kicks send shockwave rings out from the center |
+| 119 Hz | Morph: the bass line reshapes the fractal |
+| 238 Hz | Spin: turns the whole kaleidoscope |
+| 475 Hz | Curl: twists the arms into spirals |
+| 947 Hz | Color flow: moves the palette through the bands |
+| 1.9 kHz | Facets: sharpens the folds from liquid to crystal |
+| 3.8 kHz | Ripple: a fine shimmer that runs outward |
+| 7.5 kHz | Sparkle: glints on the bright filaments |
+| 15 kHz | Halo: glow and an iridescent sheen |
+
+Feel is Punch, Smoothness, Speed, and Glow. Look is a palette (Aurora, Ember,
+Opal, Abyss, Jewel, Solar) and a mirrors stepper from 3 to 12. Adding another
+effect later is a new crate plus one line in the registry; the panel and
+settings pick it up from there.
 
 ## Build
 
+Needs Rust 1.99, `pipewire-devel`, and `clang-devel`.
+
 ```
-./scripts/fetch-sysroot.sh   # only when .sysroot is missing
 npm install
 ./check.sh
 ./scripts/install-local.sh
 ```
 
-`check.sh` runs rustfmt, pedantic clippy, the Rust tests, ESLint, the schema compile, and the gjs tests.
+`check.sh` runs rustfmt, pedantic clippy, the Rust tests, ESLint, the schema
+compile, and the gjs tests. `install-local.sh` puts `aether` in `~/.local/bin`
+and the extension in the user Shell directory.
 
-If the running Shell does not load a newly enabled extension, log out and back in. Open the system menu and choose Aether. Escape closes the view.
+If the running Shell does not load a newly enabled extension, log out and
+back in. Open the system menu and choose Aether.
+
+To try the app without the extension, from a terminal:
+
+```
+cargo run -p aether -- --windowed
+```
+
+or, fullscreen on the display saved in settings:
+
+```
+cargo run -p aether
+```
+
+## Preview
+
+`aether-preview` renders the effect offline through the real GPU path, from a
+WAV file or a built-in song that works every band:
+
+```
+cargo run --release -p aether-preview -- --seconds 32 --count 12 --sheet preview.png
+```

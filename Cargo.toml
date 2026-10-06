@@ -1,25 +1,53 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
-    "crates/accrete",
-    "crates/analysis",
+    "crates/app",
     "crates/audio",
-    "crates/ferro",
-    "crates/nebula",
+    "crates/bands",
+    "crates/drive",
+    "crates/effect",
+    "crates/kaleido",
+    "crates/preview",
     "crates/protocol",
-    "crates/renderer",
-    "crates/string",
+    "crates/registry",
+    "crates/render",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
 publish = false
-rust-version = "1.92"
+rust-version = "1.99"
+
+[workspace.dependencies]
+aether-audio = { path = "crates/audio" }
+aether-bands = { path = "crates/bands" }
+aether-drive = { path = "crates/drive" }
+aether-effect = { path = "crates/effect" }
+aether-kaleido = { path = "crates/kaleido" }
+aether-protocol = { path = "crates/protocol" }
+aether-registry = { path = "crates/registry" }
+aether-render = { path = "crates/render" }
+bytemuck = { version = "1", features = ["derive"] }
+egui = "0.36"
+egui-wgpu = "0.36"
+glam = { version = "0.34", features = ["bytemuck"] }
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = "30"
 
 [workspace.lints.rust]
 missing_docs = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
+# `driver` and `drives` read clearly side by side.
+similar_names = "allow"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

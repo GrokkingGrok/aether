@@ -1,0 +1,26 @@
+[package]
+name = "aether-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Renders effects offline from a WAV file or a built-in test song"
+
+[[bin]]
+name = "aether-preview"
+path = "src/main.rs"
+
+[dependencies]
+aether-bands.workspace = true
+aether-drive.workspace = true
+aether-effect.workspace = true
+aether-registry.workspace = true
+aether-render.workspace = true
+hound = "3"
+png = "0.18"
+pollster.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

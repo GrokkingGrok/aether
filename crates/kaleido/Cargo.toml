@@ -1,0 +1,17 @@
+[package]
+name = "aether-kaleido"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "An endless self-similar kaleidoscope zoom steered by the music"
+
+[dependencies]
+aether-effect.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

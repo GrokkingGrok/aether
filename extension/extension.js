@@ -8,13 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {displaysFromLayout} from './displays.js';
 import {AetherIndicator} from './indicator.js';
-import {
-    applySettings,
-    encode,
-    helloMessage,
-    settingsMessage,
-    settingsUpdate,
-} from './protocol.js';
+import {encode, helloMessage} from './protocol.js';
 import {quitAndReap, resolveCommand, spawnRenderer} from './process.js';
 
 // Long enough for the renderer to leave fullscreen, short enough that
@@ -34,8 +28,6 @@ export default class AetherExtension extends Extension {
     enable() {
         this.initTranslations();
         this._settings = this.getSettings();
-        this._applying = false;
-        this._settingsChanged = this._settings.connect('changed', () => this._pushSettings());
         this._child = null;
         this._cancelQuit = null;
         this._startIdle = 0;
@@ -58,9 +50,6 @@ export default class AetherExtension extends Extension {
             this._child = null;
             child.forceExit();
         }
-        if (this._settings && this._settingsChanged)
-            this._settings.disconnect(this._settingsChanged);
-        this._settingsChanged = 0;
         this._settings = null;
     }
 
@@ -112,7 +101,7 @@ export default class AetherExtension extends Extension {
             return;
         }
 
-        child.onStdout(line => this._onRendererLine(line));
+        child.onStdout(line => log(line.startsWith('aether:') ? line : `aether: ${line}`));
         child.onExit(() => {
             if (this._child === child)
                 this._child = null;
@@ -120,7 +109,7 @@ export default class AetherExtension extends Extension {
         });
 
         try {
-            const message = helloMessage(settingsMessage(this._settings), displays);
+            const message = helloMessage(displays);
             child.writeLine(encode(message));
             log('aether: hello sent');
         } catch {
@@ -173,39 +162,6 @@ export default class AetherExtension extends Extension {
         } catch (error) {
             log(`aether: displays failed: ${error.message}`);
             return [];
-        }
-    }
-
-    _pushSettings() {
-        if (this._applying || !this._child || !this._settings)
-            return;
-        try {
-            this._child.writeLine(encode(settingsUpdate(settingsMessage(this._settings))));
-        } catch (error) {
-            log(`aether: settings: ${error.message}`);
-        }
-    }
-
-    _onRendererLine(line) {
-        log(line.startsWith('aether:') ? line : `aether: ${line}`);
-        if (!this._settings)
-            return;
-        let message;
-        try {
-            message = JSON.parse(line);
-        } catch (error) {
-            log(`aether: stdout: ${error.message}`);
-            return;
-        }
-        if (!message || message.op !== 'settings' || !message.settings)
-            return;
-        this._applying = true;
-        try {
-            applySettings(this._settings, message.settings);
-        } catch (error) {
-            log(`aether: settings write: ${error.message}`);
-        } finally {
-            this._applying = false;
         }
     }
 

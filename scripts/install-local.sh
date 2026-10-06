@@ -1,11 +1,11 @@
 #!/bin/bash
-# Install the renderer onto PATH and the extension into the user Shell dir.
+# Install the app onto PATH and the extension into the user Shell dir.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 cargo build --release -p aether
 mkdir -p "$HOME/.local/bin"
-install -m 755 target/release/aether "$HOME/.local/bin/aether"
+install -m 755 "${CARGO_TARGET_DIR:-target}/release/aether" "$HOME/.local/bin/aether"
 
 uuid=aether@grokkinggrok
 dest="$HOME/.local/share/gnome-shell/extensions/$uuid"

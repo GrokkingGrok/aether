@@ -9,7 +9,7 @@
 //! still moves the top pills. Volume changes therefore do not change how full
 //! the pills look, while one band leaking into its neighbor stays small.
 
-use crate::filter::OctaveFilter;
+use crate::filter::FilterBank;
 use crate::{BAND_COUNT, BandFrame, CENTERS_HZ};
 
 /// Analysis ticks per second. Each tick produces one [`BandFrame`].
@@ -53,15 +53,21 @@ const HIT_GATE: f32 = 0.15;
 const TYPICAL_DB: [f32; BAND_COUNT] =
     [-4.0, -1.0, 0.0, -3.0, -6.0, -9.0, -13.0, -17.0, -21.0, -28.0];
 
+/// Power floor below which decaying power is flushed to zero (prevents denormals).
+const TINY_POWER: f64 = 1e-30;
+
 /// Streaming analyzer. Feed interleaved stereo with [`Self::push_stereo`].
 #[derive(Debug, Clone)]
 pub struct Analyzer {
-    filters: Vec<OctaveFilter>,
+    filters: FilterBank,
     power: [f64; BAND_COUNT],
     smoothing: [f64; BAND_COUNT],
     tick_len: u32,
     tick_fill: u32,
     dt: f32,
+    drift_step: f32,
+    base_step: f32,
+    silent_state: bool,
     reference: f32,
     peaks: [f32; BAND_COUNT],
     drift: [f32; BAND_COUNT],
@@ -77,19 +83,23 @@ impl Analyzer {
     pub fn new(sample_rate: u32) -> Self {
         assert!(sample_rate >= 8_000, "sample rate {sample_rate} is too low");
         let rate = f64::from(sample_rate);
-        let filters = CENTERS_HZ.iter().map(|hz| OctaveFilter::new(f64::from(*hz), rate)).collect();
+        let filters = FilterBank::new(&CENTERS_HZ, rate);
         let smoothing = CENTERS_HZ.map(|hz| {
             let secs = (1.5 / f64::from(hz)).clamp(0.006, 0.06);
             1.0 - (-1.0 / (secs * rate)).exp()
         });
         let tick_len = (sample_rate / TICK_HZ).max(1);
+        let dt = count_f32(tick_len) / count_f32(sample_rate);
         Self {
             filters,
             power: [0.0; BAND_COUNT],
             smoothing,
             tick_len,
             tick_fill: 0,
-            dt: count_f32(tick_len) / count_f32(sample_rate),
+            dt,
+            drift_step: 1.0 - (-dt / DRIFT_SECS).exp(),
+            base_step: 1.0 - (-dt / HIT_BASE_SECS).exp(),
+            silent_state: true,
             reference: REFERENCE_FLOOR_DB,
             peaks: [REFERENCE_FLOOR_DB; BAND_COUNT],
             drift: [0.0; BAND_COUNT],
@@ -101,20 +111,48 @@ impl Analyzer {
     ///
     /// A trailing sample without its pair is ignored.
     pub fn push_stereo(&mut self, interleaved: &[f32], mut emit: impl FnMut(BandFrame)) {
-        for pair in interleaved.as_chunks::<2>().0 {
+        let pairs = interleaved.as_chunks::<2>().0;
+        if pairs.is_empty() {
+            return;
+        }
+        if self.silent_state && pairs.iter().all(|pair| pair[0] == 0.0 && pair[1] == 0.0) {
+            let total = u64::from(self.tick_fill) + pairs.len() as u64;
+            let ticks = total / u64::from(self.tick_len);
+            self.tick_fill = u32::try_from(total % u64::from(self.tick_len)).unwrap_or(0);
+            for _ in 0..ticks {
+                emit(self.tick());
+            }
+            return;
+        }
+        self.silent_state = false;
+        for pair in pairs {
             let mono = f64::from(pair[0] + pair[1]) * 0.5;
-            for ((filter, power), smoothing) in
-                self.filters.iter_mut().zip(&mut self.power).zip(&self.smoothing)
+            let outputs = self.filters.run(mono);
+            for ((power, output), smoothing) in
+                self.power.iter_mut().zip(outputs).zip(self.smoothing)
             {
-                let output = filter.run(mono);
-                *power += (output * output - *power) * smoothing;
+                let sq = output * output;
+                *power += (sq - *power) * smoothing;
             }
             self.tick_fill += 1;
             if self.tick_fill >= self.tick_len {
                 self.tick_fill = 0;
+                self.flush_tiny();
                 emit(self.tick());
             }
         }
+    }
+
+    fn flush_tiny(&mut self) {
+        let mut power_zero = true;
+        for power in &mut self.power {
+            if *power < TINY_POWER {
+                *power = 0.0;
+            } else {
+                power_zero = false;
+            }
+        }
+        self.silent_state = self.filters.flush_tiny() && power_zero;
     }
 
     fn tick(&mut self) -> BandFrame {
@@ -123,8 +161,8 @@ impl Analyzer {
         let loudest = flat.iter().copied().fold(f32::MIN, f32::max);
         self.reference = rise_or_fall(self.reference, loudest, REFERENCE_FALL_DB * self.dt)
             .max(REFERENCE_FLOOR_DB);
-        let drift_step = 1.0 - (-self.dt / DRIFT_SECS).exp();
-        let base_step = 1.0 - (-self.dt / HIT_BASE_SECS).exp();
+        let drift_step = self.drift_step;
+        let base_step = self.base_step;
         let mut frame = BandFrame::default();
         for band in 0..BAND_COUNT {
             self.peaks[band] = rise_or_fall(self.peaks[band], flat[band], PEAK_FALL_DB * self.dt)

@@ -48,7 +48,9 @@ pub(crate) fn run(shared: &Shared, feed: &BandFeed) -> Result<(), String> {
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::MEDIA_ROLE => "Music",
         *pw::keys::STREAM_CAPTURE_SINK => "true",
-        *pw::keys::NODE_LATENCY => "256/48000",
+        // Match PipeWire's default 1024-sample quantum (~21 ms) so Aether does
+        // not force the whole desktop audio graph to a shorter wakeup period.
+        *pw::keys::NODE_LATENCY => "1024/48000",
         *pw::keys::APP_NAME => "Aether",
         *pw::keys::NODE_NAME => "aether-listen",
     };

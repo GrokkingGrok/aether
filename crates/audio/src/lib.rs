@@ -12,12 +12,13 @@
 mod native;
 mod record;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use aether_bands::{Analyzer, BandFeed};
+use aether_bands::{Analyzer, BAND_COUNT, BandFeed, BandFrame};
 
 /// The sample rate capture asks for.
 pub const RATE: u32 = 48_000;
@@ -38,20 +39,27 @@ pub enum Status {
 impl Status {
     /// A short line for the panel.
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub fn describe(&self) -> Cow<'static, str> {
         match self {
-            Self::Starting => "Connecting to PipeWire".to_owned(),
-            Self::PipeWire => "Listening to the default output".to_owned(),
-            Self::Recorder => "Listening through pw-record".to_owned(),
-            Self::Failed(reason) => format!("Not listening: {reason}"),
+            Self::Starting => Cow::Borrowed("Connecting to PipeWire"),
+            Self::PipeWire => Cow::Borrowed("Listening to the default output"),
+            Self::Recorder => Cow::Borrowed("Listening through pw-record"),
+            Self::Failed(reason) => Cow::Owned(format!("Not listening: {reason}")),
         }
     }
 }
+
+const TAG_STARTING: u8 = 0;
+const TAG_PIPEWIRE: u8 = 1;
+const TAG_RECORDER: u8 = 2;
+const TAG_FAILED: u8 = 3;
 
 /// State shared between the listener and its thread.
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
+    /// Lock-free mirror of the status variant; `TAG_FAILED` falls back to `status`.
+    status_tag: AtomicU8,
     status: Mutex<Option<Status>>,
     /// Stops whichever capture is running right now.
     interrupt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -59,7 +67,28 @@ struct Shared {
 
 impl Shared {
     fn set_status(&self, status: Status) {
+        let tag = match &status {
+            Status::Starting => TAG_STARTING,
+            Status::PipeWire => TAG_PIPEWIRE,
+            Status::Recorder => TAG_RECORDER,
+            Status::Failed(_) => TAG_FAILED,
+        };
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+        self.status_tag.store(tag, Ordering::Release);
+    }
+
+    fn status(&self) -> Status {
+        match self.status_tag.load(Ordering::Acquire) {
+            TAG_STARTING => Status::Starting,
+            TAG_PIPEWIRE => Status::PipeWire,
+            TAG_RECORDER => Status::Recorder,
+            _ => self
+                .status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .unwrap_or(Status::Starting),
+        }
     }
 
     fn set_interrupt(&self, interrupt: Option<Box<dyn FnOnce() + Send>>) {
@@ -97,12 +126,7 @@ impl Listener {
     /// How capture is going.
     #[must_use]
     pub fn status(&self) -> Status {
-        self.shared
-            .status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .unwrap_or(Status::Starting)
+        self.shared.status()
     }
 }
 
@@ -174,7 +198,18 @@ impl Pipeline {
             to_stereo(channels, samples, &mut self.stereo);
             &self.stereo
         };
-        self.analyzer.push_stereo(stereo, |frame| feed.publish(&frame));
+        let mut latest: Option<BandFrame> = None;
+        let mut hits = [0.0_f32; BAND_COUNT];
+        self.analyzer.push_stereo(stereo, |frame| {
+            for (held, hit) in hits.iter_mut().zip(frame.hit) {
+                *held = held.max(hit);
+            }
+            latest = Some(frame);
+        });
+        if let Some(mut frame) = latest {
+            frame.hit = hits;
+            feed.publish(&frame);
+        }
     }
 }
 

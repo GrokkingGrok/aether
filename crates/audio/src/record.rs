@@ -26,7 +26,7 @@ pub(crate) fn run(shared: &Shared, feed: &BandFeed) -> Result<(), String> {
             "--format",
             "f32",
             "--latency",
-            "10ms",
+            "20ms",
             "--raw",
             "-",
         ])

@@ -96,11 +96,94 @@ impl Section {
         top.div(bottom).norm()
     }
 
+    #[cfg(test)]
     fn run(&mut self, input: f64) -> f64 {
         let output = self.b0 * input + self.z1;
         self.z1 = -self.a1 * output + self.z2;
         self.z2 = self.b2 * input - self.a2 * output;
         output
+    }
+}
+
+/// All ten one-octave filters packed stage-by-stage (`SoA`) so LLVM can
+/// vectorize across bands without unsafe code.
+#[derive(Debug, Clone)]
+pub(crate) struct FilterBank {
+    b0: [[f64; crate::BAND_COUNT]; ORDER],
+    b2: [[f64; crate::BAND_COUNT]; ORDER],
+    neg_a1: [[f64; crate::BAND_COUNT]; ORDER],
+    neg_a2: [[f64; crate::BAND_COUNT]; ORDER],
+    z1: [[f64; crate::BAND_COUNT]; ORDER],
+    z2: [[f64; crate::BAND_COUNT]; ORDER],
+}
+
+/// Threshold below which decaying filter state is flushed to zero to prevent
+/// x86 subnormal stalls (-600 dB, far below the -140 dB floor).
+const TINY_STATE: f64 = 1e-30;
+
+impl FilterBank {
+    /// Builds a bank of ten one-octave filters centered at `centers_hz`.
+    pub(crate) fn new(centers_hz: &[f32; crate::BAND_COUNT], sample_rate: f64) -> Self {
+        let mut bank = Self {
+            b0: [[0.0; crate::BAND_COUNT]; ORDER],
+            b2: [[0.0; crate::BAND_COUNT]; ORDER],
+            neg_a1: [[0.0; crate::BAND_COUNT]; ORDER],
+            neg_a2: [[0.0; crate::BAND_COUNT]; ORDER],
+            z1: [[0.0; crate::BAND_COUNT]; ORDER],
+            z2: [[0.0; crate::BAND_COUNT]; ORDER],
+        };
+        for (band, &hz) in centers_hz.iter().enumerate() {
+            let filter = OctaveFilter::new(f64::from(hz), sample_rate);
+            for (stage, section) in filter.sections.iter().enumerate() {
+                bank.b0[stage][band] = section.b0;
+                bank.b2[stage][band] = section.b2;
+                bank.neg_a1[stage][band] = -section.a1;
+                bank.neg_a2[stage][band] = -section.a2;
+            }
+        }
+        bank
+    }
+
+    /// Runs one mono sample through all ten filters simultaneously.
+    #[inline]
+    pub(crate) fn run(&mut self, input: f64) -> [f64; crate::BAND_COUNT] {
+        let mut signal = [input; crate::BAND_COUNT];
+        for stage in 0..ORDER {
+            let b0 = &self.b0[stage];
+            let b2 = &self.b2[stage];
+            let na1 = &self.neg_a1[stage];
+            let na2 = &self.neg_a2[stage];
+            let z1 = &mut self.z1[stage];
+            let z2 = &mut self.z2[stage];
+            for i in 0..crate::BAND_COUNT {
+                let x = signal[i];
+                let y = b0[i].mul_add(x, z1[i]);
+                z1[i] = na1[i].mul_add(y, z2[i]);
+                z2[i] = b2[i].mul_add(x, na2[i] * y);
+                signal[i] = y;
+            }
+        }
+        signal
+    }
+
+    /// Flushes sub-floor states to zero; returns `true` when every state is zero.
+    pub(crate) fn flush_tiny(&mut self) -> bool {
+        let mut all_zero = true;
+        for stage in 0..ORDER {
+            for i in 0..crate::BAND_COUNT {
+                if self.z1[stage][i].abs() < TINY_STATE {
+                    self.z1[stage][i] = 0.0;
+                } else {
+                    all_zero = false;
+                }
+                if self.z2[stage][i].abs() < TINY_STATE {
+                    self.z2[stage][i] = 0.0;
+                } else {
+                    all_zero = false;
+                }
+            }
+        }
+        all_zero
     }
 }
 
@@ -144,6 +227,7 @@ impl OctaveFilter {
     }
 
     /// Filters one sample.
+    #[cfg(test)]
     pub(crate) fn run(&mut self, input: f64) -> f64 {
         self.sections.iter_mut().fold(input, |signal, section| section.run(signal))
     }

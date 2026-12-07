@@ -48,7 +48,7 @@ impl Gpu {
         let surface =
             instance.create_surface(window).map_err(|error| format!("window surface: {error}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))

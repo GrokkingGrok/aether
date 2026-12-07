@@ -119,6 +119,9 @@ pub struct Kaleido {
 }
 
 impl Kaleido {
+    /// Static description of the kaleidoscope effect.
+    pub const INFO: &'static EffectInfo = &INFO;
+
     /// A kaleidoscope at its starting point.
     #[must_use]
     pub fn new() -> Self {

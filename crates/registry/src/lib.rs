@@ -11,6 +11,8 @@ use aether_effect::{Effect, EffectInfo};
 
 /// One entry in the effect menu.
 pub struct Entry {
+    /// Static description of the effect.
+    pub info: &'static EffectInfo,
     /// Builds a fresh instance.
     pub make: fn() -> Box<dyn Effect>,
 }
@@ -18,13 +20,16 @@ pub struct Entry {
 impl Entry {
     /// The effect's name, accent, band roles, and controls.
     #[must_use]
-    pub fn info(&self) -> &'static EffectInfo {
-        (self.make)().info()
+    pub const fn info(&self) -> &'static EffectInfo {
+        self.info
     }
 }
 
 /// The effects, in menu order. The first is the default.
-pub static EFFECTS: &[Entry] = &[Entry { make: || Box::new(aether_kaleido::Kaleido::new()) }];
+pub static EFFECTS: &[Entry] = &[Entry {
+    info: aether_kaleido::Kaleido::INFO,
+    make: || Box::new(aether_kaleido::Kaleido::new()),
+}];
 
 /// The entry with this id, if there is one.
 #[must_use]

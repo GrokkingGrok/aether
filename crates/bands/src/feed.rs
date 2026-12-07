@@ -44,6 +44,17 @@ impl BandFeed {
         shared.updated = Some(Instant::now());
     }
 
+    /// Returns `true` when recent audio has non-negligible level or hit energy,
+    /// without consuming held hits.
+    #[must_use]
+    pub fn has_signal(&self) -> bool {
+        let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if shared.updated.is_none_or(|at| at.elapsed() >= STALE) {
+            return false;
+        }
+        shared.level.iter().any(|&v| v >= 1e-3) || shared.hit.iter().any(|&v| v >= 1e-3)
+    }
+
     /// The latest levels and the strongest hit per band since the last call.
     ///
     /// Levels read as silence once the analysis thread has gone quiet.

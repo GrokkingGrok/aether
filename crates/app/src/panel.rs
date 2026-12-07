@@ -6,6 +6,8 @@
 //! effect's own Look controls. Look is drawn from what the effect declares,
 //! so a new effect never needs panel code.
 
+use std::sync::LazyLock;
+
 use aether_bands::{BAND_COUNT, LABELS};
 use aether_drive::Weights;
 use aether_effect::color::{PALETTES, sample};
@@ -95,14 +97,14 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, view: &View<'_>) -> Changes {
                 ui.add_space(8.0);
                 effect_and_display(ui, settings, view, &mut changes);
                 ui.add_space(10.0);
-                section(ui, "Bands");
+                section(ui, "BANDS");
                 bands(ui, settings, view, &mut changes);
                 ui.add_space(10.0);
-                section(ui, "Feel");
+                section(ui, "FEEL");
                 feel(ui, settings, &mut changes);
                 if !view.info.controls.is_empty() {
                     ui.add_space(10.0);
-                    section(ui, "Look");
+                    section(ui, "LOOK");
                     look(ui, settings, view.info, &mut changes);
                 }
                 ui.add_space(14.0);
@@ -114,7 +116,7 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, view: &View<'_>) -> Changes {
 }
 
 fn section(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title.to_uppercase()).small().strong().color(Color32::from_gray(170)));
+    ui.label(RichText::new(title).small().strong().color(Color32::from_gray(170)));
     ui.add_space(2.0);
 }
 
@@ -403,21 +405,33 @@ fn look(ui: &mut Ui, settings: &mut Settings, info: &'static EffectInfo, changes
     }
 }
 
+const SWATCH_SLICES: usize = 19;
+
+static SWATCH_COLORS: LazyLock<Vec<[Color32; SWATCH_SLICES]>> = LazyLock::new(|| {
+    PALETTES
+        .iter()
+        .map(|palette| {
+            std::array::from_fn(|slice| {
+                let position = f32_from_index(slice) / f32_from_index(SWATCH_SLICES);
+                let [r, g, b] = sample(palette, position);
+                egui::Rgba::from_rgb(r.max(0.0), g.max(0.0), b.max(0.0)).into()
+            })
+        })
+        .collect()
+});
+
 fn palette_row(ui: &mut Ui, value: &mut f32) {
+    let swatches = &*SWATCH_COLORS;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (index, palette) in PALETTES.iter().enumerate() {
             let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
             let painter = ui.painter_at(rect);
-            let slices = 19_u8;
-            for slice in 0..slices {
-                let position = f32::from(slice) / f32::from(slices);
-                let [r, g, b] = sample(palette, position);
-                let color: Color32 =
-                    egui::Rgba::from_rgb(r.max(0.0), g.max(0.0), b.max(0.0)).into();
-                let left = rect.left() + rect.width() * position;
-                let right =
-                    rect.left() + rect.width() * (f32::from(slice) + 1.0) / f32::from(slices);
+            let colors = &swatches[index];
+            let step = rect.width() / f32_from_index(SWATCH_SLICES);
+            for (slice, &color) in colors.iter().enumerate() {
+                let left = rect.left() + step * f32_from_index(slice);
+                let right = left + step;
                 painter.rect_filled(
                     Rect::from_min_max(pos2(left, rect.top()), pos2(right + 0.5, rect.bottom())),
                     0.0,

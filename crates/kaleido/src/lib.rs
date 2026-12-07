@@ -14,17 +14,27 @@
 //! fraction of one such step, so the zoom never runs out of precision, and
 //! the anchor, scale, and curl drift and follow the music, so it never repeats.
 //!
-//! A screen-space kaleidoscope of 3 to 12 mirrors is folded on top.
+//! A screen-space kaleidoscope of 3 to 12 mirrors is folded on top. Because
+//! every term in the shade function is invariant under that 2M-fold symmetry,
+//! Pass 1 shades only one fundamental wedge (clipped by a 4-triangle fan) into
+//! an HDR wedge target, and Pass 2 folds the screen onto that wedge with one
+//! bilinear lookup per pixel.
 
 mod state;
 
 use aether_effect::color::PaletteTexture;
-use aether_effect::pass::{FullscreenPass, PassLayout};
+use aether_effect::pass::{FullscreenPass, PassLayout, linear_sampler};
 use aether_effect::{
     Control, ControlKind, Effect, EffectFrame, EffectInfo, Gpu, HDR_FORMAT, Update, shader,
 };
 
-use state::State;
+use state::{State, WedgeKey, WedgeSize};
+
+/// Maximum fractal iterations per pixel.
+pub(crate) const MAX_STEPS: usize = 32;
+
+/// Number of vertices in the 4-triangle wedge fan.
+const FAN_VERTICES: u32 = 12;
 
 static INFO: EffectInfo = EffectInfo {
     id: "kaleido",
@@ -58,30 +68,54 @@ static INFO: EffectInfo = EffectInfo {
     ],
 };
 
-/// The uniform block, matching `Kaleido` in `kaleido.wgsl`.
+/// Uniform block for Pass 1 (`kaleido_wedge.wgsl`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Uniform {
-    /// Aspect, screen units per pixel, zoom fraction, time.
+pub(crate) struct WedgeUniform {
     pub frame: [f32; 4],
-    /// Anchor x and y, scale, world units per screen unit.
     pub anchor: [f32; 4],
-    /// Curl, fold softness, mirror count, spin.
-    pub fold: [f32; 4],
-    /// Palette phase, palette row, core glow, sparkle.
+    pub rot_scale: [f32; 4],
+    pub fold_params: [f32; 4],
+    pub escape_params: [f32; 4],
     pub color: [f32; 4],
-    /// Halo, ripple phase, ripple amount, ripple flash.
     pub shine: [f32; 4],
-    /// Shockwave rings: radius, strength, unused, unused.
+    pub wedge_geo: [f32; 4],
+    pub wedge_uv: [f32; 4],
+    pub fan: [f32; 4],
+    pub counts: [u32; 4],
     pub rings: [[f32; 4]; state::RINGS],
+    pub weights: [[f32; 4]; MAX_STEPS],
+}
+
+/// Uniform block for Pass 2 (`kaleido_resolve.wgsl`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ResolveUniform {
+    pub screen: [f32; 4],
+    pub fold: [f32; 4],
+    pub uv: [f32; 4],
+}
+
+struct WedgeTarget {
+    key: WedgeKey,
+    size: WedgeSize,
+    view: wgpu::TextureView,
+    resolve_bind: wgpu::BindGroup,
+}
+
+struct Resources {
+    wedge_pass: FullscreenPass,
+    wedge_bind: wgpu::BindGroup,
+    resolve_pass: FullscreenPass,
+    wedge_sampler: wgpu::Sampler,
+    wedge_target: Option<WedgeTarget>,
 }
 
 /// The kaleidoscope effect.
 #[derive(Default)]
 pub struct Kaleido {
     state: State,
-    pass: Option<FullscreenPass>,
-    palettes: Option<PaletteTexture>,
+    resources: Option<Resources>,
 }
 
 impl Kaleido {
@@ -98,10 +132,34 @@ impl Effect for Kaleido {
     }
 
     fn prepare(&mut self, gpu: &Gpu<'_>) {
-        let layout = PassLayout { uniform_bytes: size_of::<Uniform>() as u64, textures: 1 };
-        self.pass =
-            Some(FullscreenPass::new(gpu.device, shader!("kaleido"), layout, HDR_FORMAT, None));
-        self.palettes = Some(PaletteTexture::new(gpu.device, gpu.queue));
+        let wedge_layout =
+            PassLayout { uniform_bytes: size_of::<WedgeUniform>() as u64, textures: 1 };
+        let resolve_layout =
+            PassLayout { uniform_bytes: size_of::<ResolveUniform>() as u64, textures: 1 };
+        let wedge_pass = FullscreenPass::new(
+            gpu.device,
+            shader!("kaleido_wedge"),
+            wedge_layout,
+            HDR_FORMAT,
+            None,
+        );
+        let resolve_pass = FullscreenPass::new(
+            gpu.device,
+            shader!("kaleido_resolve"),
+            resolve_layout,
+            HDR_FORMAT,
+            None,
+        );
+        let palettes = PaletteTexture::new(gpu.device, gpu.queue);
+        let wedge_bind = wedge_pass.bind_group(gpu.device, &[(&palettes.view, &palettes.sampler)]);
+        let wedge_sampler = linear_sampler(gpu.device, "kaleido-wedge");
+        self.resources = Some(Resources {
+            wedge_pass,
+            wedge_bind,
+            resolve_pass,
+            wedge_sampler,
+            wedge_target: None,
+        });
     }
 
     fn update(&mut self, update: &Update<'_>) {
@@ -109,19 +167,56 @@ impl Effect for Kaleido {
     }
 
     fn render(&mut self, frame: &mut EffectFrame<'_>) {
-        let (Some(pass), Some(palettes)) = (self.pass.as_mut(), self.palettes.as_ref()) else {
+        let Some(res) = self.resources.as_mut() else {
             return;
         };
-        pass.refresh(frame.device);
-        let uniform = self.state.uniform(frame.width, frame.height);
-        pass.draw(
-            frame.device,
+        res.wedge_pass.refresh(frame.device);
+        res.resolve_pass.refresh(frame.device);
+
+        let key = self.state.wedge_key(frame.width, frame.height);
+        let needs_rebuild = res.wedge_target.as_ref().is_none_or(|target| target.key != key);
+        if needs_rebuild {
+            let size = State::wedge_size(key);
+            let texture = frame.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("kaleido-wedge"),
+                size: wgpu::Extent3d {
+                    width: size.width,
+                    height: size.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let resolve_bind =
+                res.resolve_pass.bind_group(frame.device, &[(&view, &res.wedge_sampler)]);
+            res.wedge_target = Some(WedgeTarget { key, size, view, resolve_bind });
+        }
+        let target = res.wedge_target.as_ref().expect("wedge target initialized");
+        let (wedge_uniform, resolve_uniform) =
+            self.state.uniforms(frame.width, frame.height, target.size);
+
+        res.wedge_pass.draw_vertices_bound(
+            frame.queue,
+            frame.encoder,
+            &target.view,
+            Some(wgpu::Color::BLACK),
+            bytemuck::bytes_of(&wedge_uniform),
+            &res.wedge_bind,
+            0..FAN_VERTICES,
+        );
+        res.resolve_pass.draw_bound(
             frame.queue,
             frame.encoder,
             frame.target,
             Some(wgpu::Color::BLACK),
-            bytemuck::bytes_of(&uniform),
-            &[(&palettes.view, &palettes.sampler)],
+            bytemuck::bytes_of(&resolve_uniform),
+            &target.resolve_bind,
         );
     }
 }
@@ -131,9 +226,14 @@ mod tests {
     use aether_effect::pass::validate;
 
     #[test]
-    fn the_shader_validates() {
-        if let Err(error) = validate("kaleido", include_str!("shaders/kaleido.wgsl")) {
-            panic!("{error}");
+    fn the_shaders_validate() {
+        for (name, source) in [
+            ("kaleido_wedge", include_str!("shaders/kaleido_wedge.wgsl")),
+            ("kaleido_resolve", include_str!("shaders/kaleido_resolve.wgsl")),
+        ] {
+            if let Err(error) = validate(name, source) {
+                panic!("{error}");
+            }
         }
     }
 
@@ -168,8 +268,8 @@ mod tests {
     }
 
     #[test]
-    fn the_uniform_is_a_whole_number_of_vectors() {
-        assert_eq!(size_of::<super::Uniform>() % 16, 0);
-        assert_eq!(size_of::<super::Uniform>(), 144);
+    fn the_uniforms_are_whole_numbers_of_vectors() {
+        assert_eq!(size_of::<super::WedgeUniform>() % 16, 0);
+        assert_eq!(size_of::<super::ResolveUniform>() % 16, 0);
     }
 }

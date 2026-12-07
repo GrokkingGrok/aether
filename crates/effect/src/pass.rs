@@ -231,13 +231,14 @@ impl FullscreenPass {
         })
     }
 
-    /// Draws into `target` using a prebuilt bind group without writing uniforms.
-    pub fn draw_with_bind(
+    /// Draws `vertices` into `target` using a prebuilt bind group without writing uniforms.
+    pub fn draw_vertices_with_bind(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         clear: Option<wgpu::Color>,
         bind: &wgpu::BindGroup,
+        vertices: std::ops::Range<u32>,
     ) {
         let load = clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -255,7 +256,34 @@ impl FullscreenPass {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, bind, &[]);
-        pass.draw(0..3, 0..1);
+        pass.draw(vertices, 0..1);
+    }
+
+    /// Draws into `target` using a prebuilt bind group without writing uniforms.
+    pub fn draw_with_bind(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clear: Option<wgpu::Color>,
+        bind: &wgpu::BindGroup,
+    ) {
+        self.draw_vertices_with_bind(encoder, target, clear, bind, 0..3);
+    }
+
+    /// Updates this pass's uniform buffer and draws `vertices` with a prebuilt bind group.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_vertices_bound(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clear: Option<wgpu::Color>,
+        uniform: &[u8],
+        bind: &wgpu::BindGroup,
+        vertices: std::ops::Range<u32>,
+    ) {
+        queue.write_buffer(&self.uniform, 0, uniform);
+        self.draw_vertices_with_bind(encoder, target, clear, bind, vertices);
     }
 
     /// Updates this pass's uniform buffer and draws with a prebuilt bind group.
@@ -268,8 +296,7 @@ impl FullscreenPass {
         uniform: &[u8],
         bind: &wgpu::BindGroup,
     ) {
-        queue.write_buffer(&self.uniform, 0, uniform);
-        self.draw_with_bind(encoder, target, clear, bind);
+        self.draw_vertices_bound(queue, encoder, target, clear, uniform, bind, 0..3);
     }
 
     /// Draws into `target`. `clear` clears first; `None` draws over what is there.

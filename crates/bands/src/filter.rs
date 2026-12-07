@@ -157,9 +157,9 @@ impl FilterBank {
             let z2 = &mut self.z2[stage];
             for i in 0..crate::BAND_COUNT {
                 let x = signal[i];
-                let y = b0[i].mul_add(x, z1[i]);
-                z1[i] = na1[i].mul_add(y, z2[i]);
-                z2[i] = b2[i].mul_add(x, na2[i] * y);
+                let y = b0[i] * x + z1[i];
+                z1[i] = na1[i] * y + z2[i];
+                z2[i] = b2[i] * x + na2[i] * y;
                 signal[i] = y;
             }
         }

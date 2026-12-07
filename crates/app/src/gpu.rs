@@ -53,8 +53,10 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|error| format!("no GPU can draw to the window: {error}"))?;
+        let required_features = adapter.features() & wgpu::Features::RG11B10UFLOAT_RENDERABLE;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("aether"),
+            required_features,
             ..Default::default()
         }))
         .map_err(|error| format!("GPU device: {error}"))?;

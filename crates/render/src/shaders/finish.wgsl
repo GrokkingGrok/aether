@@ -51,9 +51,11 @@ fn encode_srgb(linear: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(input: FullscreenOut) -> @location(0) vec4<f32> {
-    let base = textureSampleLevel(scene, scene_sampler, input.uv, 0.0).rgb;
-    let glow = textureSampleLevel(bloom, bloom_sampler, input.uv, 0.0).rgb;
-    let hdr = base + glow * finish.settings.x;
+    var hdr = textureSampleLevel(scene, scene_sampler, input.uv, 0.0).rgb;
+    if (finish.settings.x > 1e-4) {
+        let glow = textureSampleLevel(bloom, bloom_sampler, input.uv, 0.0).rgb;
+        hdr = hdr + glow * finish.settings.x;
+    }
     var color = clamp(agx(hdr), vec3<f32>(0.0), vec3<f32>(1.0));
     let noise = ign(input.position.xy, finish.settings.z) - 0.5;
     if (finish.settings.y > 0.5) {

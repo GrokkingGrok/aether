@@ -194,21 +194,26 @@ impl FullscreenPass {
         eprintln!("aether: reloaded shader {}", self.source.label);
     }
 
-    /// Draws into `target`. `clear` clears first; `None` draws over what is there.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
+    /// Builds a bind group for `textures` using this pass's own uniform buffer.
+    #[must_use]
+    pub fn bind_group(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        clear: Option<wgpu::Color>,
-        uniform: &[u8],
         textures: &[(&wgpu::TextureView, &wgpu::Sampler)],
-    ) {
-        queue.write_buffer(&self.uniform, 0, uniform);
-        let mut entries =
-            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() }];
+    ) -> wgpu::BindGroup {
+        self.bind_group_with_uniform(device, &self.uniform, textures)
+    }
+
+    /// Builds a bind group for `textures` using an external uniform buffer.
+    #[must_use]
+    pub fn bind_group_with_uniform(
+        &self,
+        device: &wgpu::Device,
+        uniform: &wgpu::Buffer,
+        textures: &[(&wgpu::TextureView, &wgpu::Sampler)],
+    ) -> wgpu::BindGroup {
+        let mut entries = Vec::with_capacity(1 + textures.len() * 2);
+        entries.push(wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() });
         for (index, (view, sampler)) in (0_u32..).zip(textures) {
             entries.push(wgpu::BindGroupEntry {
                 binding: 1 + 2 * index,
@@ -219,11 +224,21 @@ impl FullscreenPass {
                 resource: wgpu::BindingResource::Sampler(sampler),
             });
         }
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(self.source.label),
             layout: &self.bind_layout,
             entries: &entries,
-        });
+        })
+    }
+
+    /// Draws into `target` using a prebuilt bind group without writing uniforms.
+    pub fn draw_with_bind(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clear: Option<wgpu::Color>,
+        bind: &wgpu::BindGroup,
+    ) {
         let load = clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(self.source.label),
@@ -239,8 +254,38 @@ impl FullscreenPass {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Updates this pass's uniform buffer and draws with a prebuilt bind group.
+    pub fn draw_bound(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clear: Option<wgpu::Color>,
+        uniform: &[u8],
+        bind: &wgpu::BindGroup,
+    ) {
+        queue.write_buffer(&self.uniform, 0, uniform);
+        self.draw_with_bind(encoder, target, clear, bind);
+    }
+
+    /// Draws into `target`. `clear` clears first; `None` draws over what is there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clear: Option<wgpu::Color>,
+        uniform: &[u8],
+        textures: &[(&wgpu::TextureView, &wgpu::Sampler)],
+    ) {
+        let bind = self.bind_group(device, textures);
+        self.draw_bound(queue, encoder, target, clear, uniform, &bind);
     }
 }
 

@@ -157,12 +157,12 @@ fn open_gpu() -> Result<(wgpu::Device, wgpu::Queue), String> {
     }))
     .map_err(|error| format!("no GPU: {error}"))?;
     eprintln!("rendering on {}", adapter.get_info().name);
-    pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("preview"),
-            ..Default::default()
-        }),
-    )
+    let required_features = adapter.features() & wgpu::Features::RG11B10UFLOAT_RENDERABLE;
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("preview"),
+        required_features,
+        ..Default::default()
+    }))
     .map_err(|error| format!("no GPU device: {error}"))
 }
 

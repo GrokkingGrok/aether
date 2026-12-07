@@ -56,10 +56,12 @@ pub struct Renderer {
     width: u32,
     height: u32,
     scene: Target,
-    fade: Target,
+    /// Allocated lazily only while cross-fading between two effects.
+    fade: Option<(Target, wgpu::BindGroup)>,
     bloom: Bloom,
     mix: FullscreenPass,
     finish: FullscreenPass,
+    finish_bind: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     frame: u32,
 }
@@ -114,16 +116,22 @@ impl Renderer {
             output_format,
             None,
         );
+        let sampler = linear_sampler(device, "frame");
+        let scene = Target::new(device, "scene", width, height);
+        let bloom = Bloom::new(device, width, height, &scene.view, &sampler);
+        let finish_bind =
+            finish.bind_group(device, &[(&scene.view, &sampler), (bloom.result(), &sampler)]);
         Self {
             output_format,
             width: width.max(1),
             height: height.max(1),
-            scene: Target::new(device, "scene", width, height),
-            fade: Target::new(device, "fade", width, height),
-            bloom: Bloom::new(device, width, height),
+            scene,
+            fade: None,
+            bloom,
             mix,
             finish,
-            sampler: linear_sampler(device, "frame"),
+            finish_bind,
+            sampler,
             frame: 0,
         }
     }
@@ -142,8 +150,12 @@ impl Renderer {
         self.width = width;
         self.height = height;
         self.scene = Target::new(device, "scene", width, height);
-        self.fade = Target::new(device, "fade", width, height);
-        self.bloom = Bloom::new(device, width, height);
+        self.fade = None;
+        self.bloom.resize(device, width, height, &self.scene.view, &self.sampler);
+        self.finish_bind = self.finish.bind_group(
+            device,
+            &[(&self.scene.view, &self.sampler), (self.bloom.result(), &self.sampler)],
+        );
     }
 
     /// Records one whole frame into `output`.
@@ -168,30 +180,37 @@ impl Renderer {
             layers.effect,
         );
         if let Some((old, left)) = layers.fading {
-            draw_effect(device, queue, encoder, &self.fade.view, self.width, self.height, old);
+            let (fade, mix_bind) = self.fade.get_or_insert_with(|| {
+                let target = Target::new(device, "fade", self.width, self.height);
+                let bind = self.mix.bind_group(device, &[(&target.view, &self.sampler)]);
+                (target, bind)
+            });
+            draw_effect(device, queue, encoder, &fade.view, self.width, self.height, old);
             let uniform = MixUniform { amount: [left.clamp(0.0, 1.0), 0.0, 0.0, 0.0] };
-            self.mix.draw(
-                device,
+            self.mix.draw_bound(
                 queue,
                 encoder,
                 &self.scene.view,
                 None,
                 bytemuck::bytes_of(&uniform),
-                &[(&self.fade.view, &self.sampler)],
+                mix_bind,
             );
+        } else {
+            self.fade = None;
         }
-        self.bloom.render(device, queue, encoder, &self.scene.view, &self.sampler);
-        let srgb = if self.output_format.is_srgb() { 0.0 } else { 1.0 };
         let strength = layers.glow.clamp(0.0, 2.0) * BLOOM_AT_GLOW_ONE;
+        if strength > 1e-4 {
+            self.bloom.render(device, encoder);
+        }
+        let srgb = if self.output_format.is_srgb() { 0.0 } else { 1.0 };
         let uniform = FinishUniform { settings: [strength, srgb, frame_f32(self.frame % 64), 0.0] };
-        self.finish.draw(
-            device,
+        self.finish.draw_bound(
             queue,
             encoder,
             output,
             Some(wgpu::Color::BLACK),
             bytemuck::bytes_of(&uniform),
-            &[(&self.scene.view, &self.sampler), (self.bloom.result(), &self.sampler)],
+            &self.finish_bind,
         );
     }
 

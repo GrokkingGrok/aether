@@ -4,9 +4,11 @@ members = [
     "crates/app",
     "crates/audio",
     "crates/bands",
+    "crates/dodeca",
     "crates/drive",
     "crates/effect",
     "crates/kaleido",
+    "crates/orbifold",
     "crates/preview",
     "crates/protocol",
     "crates/registry",
@@ -23,9 +25,11 @@ rust-version = "1.99"
 [workspace.dependencies]
 aether-audio = { path = "crates/audio" }
 aether-bands = { path = "crates/bands" }
+aether-dodeca = { path = "crates/dodeca" }
 aether-drive = { path = "crates/drive" }
 aether-effect = { path = "crates/effect" }
 aether-kaleido = { path = "crates/kaleido" }
+aether-orbifold = { path = "crates/orbifold" }
 aether-protocol = { path = "crates/protocol" }
 aether-registry = { path = "crates/registry" }
 aether-render = { path = "crates/render" }

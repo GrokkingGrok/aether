@@ -68,6 +68,16 @@ name = "aether-bands"
 version = "2.0.0"
 
 [[package]]
+name = "aether-dodeca"
+version = "2.0.0"
+dependencies = [
+ "aether-effect",
+ "bytemuck",
+ "glam",
+ "wgpu",
+]
+
+[[package]]
 name = "aether-drive"
 version = "2.0.0"
 dependencies = [
@@ -89,6 +99,16 @@ dependencies = [
 
 [[package]]
 name = "aether-kaleido"
+version = "2.0.0"
+dependencies = [
+ "aether-effect",
+ "bytemuck",
+ "glam",
+ "wgpu",
+]
+
+[[package]]
+name = "aether-orbifold"
 version = "2.0.0"
 dependencies = [
  "aether-effect",
@@ -124,8 +144,10 @@ dependencies = [
 name = "aether-registry"
 version = "2.0.0"
 dependencies = [
+ "aether-dodeca",
  "aether-effect",
  "aether-kaleido",
+ "aether-orbifold",
 ]
 
 [[package]]

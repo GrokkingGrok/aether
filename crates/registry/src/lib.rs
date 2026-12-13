@@ -26,10 +26,17 @@ impl Entry {
 }
 
 /// The effects, in menu order. The first is the default.
-pub static EFFECTS: &[Entry] = &[Entry {
-    info: aether_kaleido::Kaleido::INFO,
-    make: || Box::new(aether_kaleido::Kaleido::new()),
-}];
+pub static EFFECTS: &[Entry] = &[
+    Entry {
+        info: aether_kaleido::Kaleido::INFO,
+        make: || Box::new(aether_kaleido::Kaleido::new()),
+    },
+    Entry {
+        info: aether_orbifold::Orbifold::INFO,
+        make: || Box::new(aether_orbifold::Orbifold::new()),
+    },
+    Entry { info: aether_dodeca::Dodeca::INFO, make: || Box::new(aether_dodeca::Dodeca::new()) },
+];
 
 /// The entry with this id, if there is one.
 #[must_use]

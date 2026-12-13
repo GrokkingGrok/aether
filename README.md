@@ -4,8 +4,8 @@ Fullscreen music visualizer for GNOME Shell 50. The Aether row in the system
 menu opens it on the display you last chose. Escape closes it. Choosing that
 row again closes it too. The glyph in the top bar does not start it.
 
-The picture is an endless kaleidoscope that zooms into itself and never
-repeats. Ten octave bands from the default PipeWire output steer it. A panel
+Choose Kaleidoscope (the default), Orbifold or Dodeca in the Effect menu.
+Ten octave bands from the default PipeWire output steer the picture. A panel
 on the left shows those bands, how much the picture follows each one, and the
 feel and look of the current effect. S hides that panel. Settings live in
 `~/.config/aether/settings.toml` and are owned by the app. The GNOME extension
@@ -36,6 +36,39 @@ Feel is Punch, Smoothness, Speed, and Glow. Look is a palette (Aurora, Ember,
 Opal, Abyss, Jewel, Solar) and a mirrors stepper from 3 to 12. Adding another
 effect later is a new crate plus one line in the registry; the panel and
 settings pick it up from there.
+
+## Orbifold
+
+Orbifold maps the Hopf base S²/A₅ of the Poincaré homology sphere S³/I*
+onto a luminous globe. The far hemisphere continues outside the rim.
+Klein's icosahedral forms put cyan fivefold vortices at the vertices,
+violet threefold vortices at the face centers, and gold twofold vortices at
+the edge midpoints. The shader draws one sector and reuses it by rotation,
+so all 60 copies preserve the direction of the spirals.
+
+Bass expands the shell, lights the field and bends the contours. Mids roll
+the globe, spin the perpendicular E/B waves and move the fiber phase.
+Highs sharpen the threads and light their crossings. The colors show
+phase and interference, not a physical energy-density measurement.
+
+Under Look, **Zoom** (0.6–1.8) sets the sphere's size and **Harmonics**
+(2–10) sets the contour density. Feel and the band sliders work as above.
+
+## Dodeca
+
+Fly through the Poincaré dodecahedral space. Each pentagonal portal leads
+back through its opposite with a 36° twist. The renderer lifts ten distinct
+edges to the 120 spherical cells on S³. A wide-angle lens compresses distant
+images toward the center so you can see several crossings ahead.
+
+Gold pulses travel along closed Seifert fibers in the −X₃ direction. Cyan
+filaments trace the rotating electric and magnetic directions around them.
+Bass drives flight, lens breathing and illumination. Mids steer camera roll,
+polarization and light flow. Highs bring out filaments, etching and distant
+highlights.
+
+Under Look, **Lens** (0.65–1.6) sets the magnification. **Fibers** (0–2)
+sets the strand brightness; turn it down to zero to see just the portals.
 
 ## Build
 
@@ -73,4 +106,6 @@ WAV file or a built-in song that works every band:
 
 ```
 cargo run --release -p aether-preview -- --seconds 32 --count 12 --sheet preview.png
+cargo run --release -p aether-preview -- --effect orbifold --size 5120x2160 --start 4 --seconds 0.04 --frames target/orbifold
+cargo run --release -p aether-preview -- --effect dodeca --size 5120x2160 --start 9 --seconds 0.04 --frames target/dodeca
 ```

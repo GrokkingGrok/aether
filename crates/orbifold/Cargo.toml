@@ -1,0 +1,17 @@
+[package]
+name = "aether-orbifold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Polarization and fiber flow on the icosahedral sphere"
+
+[dependencies]
+aether-effect.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

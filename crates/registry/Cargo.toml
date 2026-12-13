@@ -8,8 +8,10 @@ rust-version.workspace = true
 description = "The list of effects Aether can show"
 
 [dependencies]
+aether-dodeca.workspace = true
 aether-effect.workspace = true
 aether-kaleido.workspace = true
+aether-orbifold.workspace = true
 
 [lints]
 workspace = true

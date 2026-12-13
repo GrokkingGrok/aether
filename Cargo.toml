@@ -17,10 +17,16 @@ members = [
 
 [workspace.package]
 version = "2.0.0"
+authors = ["grokkinggrok"]
 edition = "2024"
 license = "GPL-2.0-or-later"
 publish = false
-rust-version = "1.99"
+rust-version = "1.95"
+description = "Fullscreen PipeWire music visualizer for Linux"
+repository = "https://github.com/GrokkingGrok/aether"
+readme = "README.md"
+keywords = ["music", "visualizer", "pipewire", "wgpu", "gnome"]
+categories = ["graphics", "multimedia::audio"]
 
 [workspace.dependencies]
 aether-audio = { path = "crates/audio" }

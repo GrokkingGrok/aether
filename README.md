@@ -1,17 +1,135 @@
 # Aether
 
-Fullscreen music visualizer for GNOME Shell 50. The Aether row in the system
-menu opens it on the display you last chose. Escape closes it. Choosing that
-row again closes it too. The glyph in the top bar does not start it.
+Aether is a fullscreen music visualizer for Linux. It listens to the default
+PipeWire output and draws on the GPU. Run it on its own on any Wayland or X11
+desktop, or add the optional GNOME Shell 50 extension and open it from the
+system menu.
 
-Choose Kaleidoscope (the default), Orbifold or Dodeca in the Effect menu.
-Ten octave bands from the default PipeWire output steer the picture. A panel
-on the left shows those bands, how much the picture follows each one, and the
-feel and look of the current effect. S hides that panel. Settings live in
-`~/.config/aether/settings.toml` and are owned by the app. The GNOME extension
-is a launcher only.
+<table>
+  <tr>
+    <td width="33%"><img alt="Kaleidoscope, a mirrored fractal zoom" src="docs/images/kaleidoscope.webp"></td>
+    <td width="33%"><img alt="Orbifold, the icosahedral field on a luminous globe" src="docs/images/orbifold.webp"></td>
+    <td width="33%"><img alt="Dodeca, a flight through pentagonal portals" src="docs/images/dodeca.webp"></td>
+  </tr>
+  <tr>
+    <td align="center">Kaleidoscope</td>
+    <td align="center">Orbifold</td>
+    <td align="center">Dodeca</td>
+  </tr>
+</table>
 
-## The kaleidoscope
+Kaleidoscope folds a fractal into mirrored wedges and zooms without running
+out of precision. Orbifold maps the Hopf base of the Poincaré homology sphere
+onto a luminous globe. Dodeca flies through the Poincaré dodecahedral space,
+where each pentagonal portal leads back through its opposite with a 36° twist.
+
+## Try it
+
+Aether builds with Rust 1.95 or newer. That is the floor set by its
+dependencies (egui 0.36); a newer compiler, including current stable, is fine.
+Distro packages are often older than 1.95. When `rustc --version` is below
+that, or Rust is not installed yet, install [rustup](https://rustup.rs) and
+run:
+
+```sh
+rustup update stable
+```
+
+The build also needs PipeWire's headers, pkg-config, a C linker, and libclang
+(the PipeWire bindings are generated with bindgen).
+
+### Fedora
+
+```sh
+sudo dnf install gcc pkgconf-pkg-config pipewire-devel clang-devel
+```
+
+### Ubuntu and Debian
+
+```sh
+sudo apt install build-essential pkg-config libpipewire-0.3-dev libclang-dev
+```
+
+### Arch Linux
+
+```sh
+sudo pacman -S --needed gcc pkgconf pipewire clang
+```
+
+### Run it from a checkout
+
+```sh
+git clone https://github.com/GrokkingGrok/aether.git
+cd aether
+cargo run --release -p aether -- --windowed
+```
+
+Leave off `--windowed` to fill the display saved in settings. The first launch
+uses the primary display.
+
+### Install the app on its own
+
+```sh
+./scripts/install-local.sh --app-only
+aether --windowed
+```
+
+That builds the release binary and copies it to `~/.local/bin/aether`. Cargo
+can install the same binary into `~/.cargo/bin`, which a rustup shell already
+has on `PATH`:
+
+```sh
+cargo install --path crates/app --locked
+aether --windowed
+```
+
+Escape closes Aether. S hides and shows the panel.
+
+### Optional: GNOME Shell 50
+
+The extension is a launcher. It declares `"shell-version": ["50"]` in
+`extension/metadata.json`, so it loads on GNOME Shell 50.
+
+A Shell session often leaves `~/.local/bin` off `PATH`. The extension looks
+up the `aether` command on `PATH`, then in `~/.local/bin`.
+`scripts/install-local.sh` installs to that directory, which is what the menu
+expects. `cargo install` alone lands in `~/.cargo/bin`, and the Shell may not
+see it.
+
+```sh
+./scripts/install-local.sh
+gnome-extensions enable aether@grokkinggrok
+```
+
+If the running Shell does not load a newly enabled extension, log out and
+back in. Open the system menu and choose the Aether row. Choosing that row
+again closes it. The glyph in the top bar is a status mark; the row is the
+control.
+
+To remove the extension and the binary `install-local.sh` copied:
+
+```sh
+gnome-extensions disable aether@grokkinggrok
+rm -rf ~/.local/share/gnome-shell/extensions/aether@grokkinggrok
+rm -f ~/.local/bin/aether
+```
+
+A Cargo install is removed with `cargo uninstall aether`. Settings in
+`~/.config/aether/` stay until you delete that directory.
+
+## The picture
+
+Choose Kaleidoscope (the default), Orbifold, or Dodeca in the Effect menu.
+Ten octave bands steer the picture. The panel on the left shows those bands,
+how much the picture follows each one, and the feel and look of the current
+effect.
+
+Feel is Punch, Smoothness, Speed, and Glow. Settings live in
+`~/.config/aether/settings.toml` and are owned by the app. Adding another
+effect later is a new crate plus one line in the registry; the panel and
+settings pick it up from there.
+
+## Kaleidoscope
 
 A folding fractal, mirrored into 3–12 wedges, drawn in HDR with bloom and an
 AgX tone map. The zoom is seamless: one more fold is the same as one more
@@ -32,10 +150,8 @@ Hover a band pill to see what it does here:
 | 7.5 kHz | Sparkle: glints on the bright filaments |
 | 15 kHz | Halo: glow and an iridescent sheen |
 
-Feel is Punch, Smoothness, Speed, and Glow. Look is a palette (Aurora, Ember,
-Opal, Abyss, Jewel, Solar) and a mirrors stepper from 3 to 12. Adding another
-effect later is a new crate plus one line in the registry; the panel and
-settings pick it up from there.
+Look is a palette (Aurora, Ember, Opal, Abyss, Jewel, Solar) and a mirrors
+stepper from 3 to 12.
 
 ## Orbifold
 
@@ -70,42 +186,27 @@ highlights.
 Under Look, **Lens** (0.65–1.6) sets the magnification. **Fibers** (0–2)
 sets the strand brightness; turn it down to zero to see just the portals.
 
-## Build
-
-Needs Rust 1.99, `pipewire-devel`, and `clang-devel`.
-
-```
-npm install
-./check.sh
-./scripts/install-local.sh
-```
+## Development
 
 `check.sh` runs rustfmt, pedantic clippy, the Rust tests, ESLint, the schema
-compile, and the gjs tests. `install-local.sh` puts `aether` in `~/.local/bin`
-and the extension in the user Shell directory.
+compile, and the gjs tests. The JavaScript checks need Node.js. The schema
+and gjs steps need `glib-compile-schemas` and `gjs`.
 
-If the running Shell does not load a newly enabled extension, log out and
-back in. Open the system menu and choose Aether.
-
-To try the app without the extension, from a terminal:
-
-```
-cargo run -p aether -- --windowed
+```sh
+npm install
+./check.sh
 ```
 
-or, fullscreen on the display saved in settings:
+`aether-preview` renders an effect offline, through the real GPU path, from a
+WAV file or a built-in song that works every band. The pictures above were
+made that way.
 
-```
-cargo run -p aether
-```
-
-## Preview
-
-`aether-preview` renders the effect offline through the real GPU path, from a
-WAV file or a built-in song that works every band:
-
-```
+```sh
 cargo run --release -p aether-preview -- --seconds 32 --count 12 --sheet preview.png
-cargo run --release -p aether-preview -- --effect orbifold --size 5120x2160 --start 4 --seconds 0.04 --frames target/orbifold
-cargo run --release -p aether-preview -- --effect dodeca --size 5120x2160 --start 9 --seconds 0.04 --frames target/dodeca
+cargo run --release -p aether-preview -- --effect orbifold --size 1920x1080 --start 22 --seconds 0.04 --frames target/orbifold
+cargo run --release -p aether-preview -- --effect dodeca --size 1920x1080 --start 9 --seconds 0.04 --frames target/dodeca
 ```
+
+## License
+
+Aether is free software under [GPL-2.0-or-later](LICENSE).

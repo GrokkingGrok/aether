@@ -475,10 +475,10 @@ impl ApplicationHandler<HostMessage> for App {
             }
             WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseInput { .. }
-            | WindowEvent::MouseWheel { .. } => {
-                if self.launch.settings.panel_open {
-                    interacted = true;
-                }
+            | WindowEvent::MouseWheel { .. }
+                if self.launch.settings.panel_open =>
+            {
+                interacted = true;
             }
             WindowEvent::KeyboardInput { event: key, .. } => {
                 if is_escape(key.state, &key.logical_key, key.physical_key) {

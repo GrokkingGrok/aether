@@ -1,7 +1,7 @@
 {
   "uuid": "aether@grokkinggrok",
   "name": "Aether",
-  "description": "Fullscreen music visualizer. The Aether row in the system menu opens an endless kaleidoscope that follows whatever is playing. The panel inside Aether holds its settings.",
+  "description": "Fullscreen PipeWire music visualizer. The Aether row in the system menu opens it. Kaleidoscope, Orbifold, and Dodeca follow whatever is playing. The panel inside Aether holds its settings.",
   "shell-version": ["50"],
   "settings-schema": "org.gnome.shell.extensions.aether",
   "gettext-domain": "aether@grokkinggrok"

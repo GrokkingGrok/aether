@@ -323,7 +323,10 @@ mod tests {
 
     #[test]
     fn the_test_pattern_keeps_the_contract() {
-        let harness = Harness::new().expect("a GPU adapter for the contract checks");
+        let Some(harness) = Harness::new() else {
+            eprintln!("no GPU adapter; skipping the effect contract");
+            return;
+        };
         if let Err(problems) = check(&harness, &|| Box::new(TestPattern::new())) {
             panic!("{problems}");
         }

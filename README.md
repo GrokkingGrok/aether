@@ -22,6 +22,9 @@ Kaleidoscope folds a fractal into mirrored wedges and zooms without running
 out of precision. Orbifold maps the Hopf base of the Poincaré homology sphere
 onto a luminous globe. Dodeca flies through the Poincaré dodecahedral space,
 where each pentagonal portal leads back through its opposite with a 36° twist.
+Orbifold and Dodeca are inspired by
+[*The Intrinsic Geometry of Electromagnetism is the Poincaré Homology Sphere*](https://zenodo.org/records/24616012)
+by [@WhatMathMeans](https://x.com/WhatMathMeans).
 
 ## Try it
 
